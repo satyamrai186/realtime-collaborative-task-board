@@ -18,6 +18,17 @@ export interface WorkspaceMemberInfo {
   role: WorkspaceRole;
 }
 
+export type TaskPriority = "High" | "Medium" | "Low";
+
+export type ProjectType =
+  | "Web Development"
+  | "Mobile App"
+  | "Marketing"
+  | "Research"
+  | "College Project"
+  | "Business"
+  | "Other";
+
 export interface Card {
   id: string;
   title: string;
@@ -29,6 +40,36 @@ export interface Card {
   assigneeEmail: string | null;
   labels: string[];
   dueDate: string | null;
+  priority?: TaskPriority | null;
+  estimatedTime?: string | null;
+  category?: string | null;
+  requiredSkills?: string[];
+  dependencies?: string[];
+}
+
+export interface AITaskDraft {
+  tempId: string;
+  selected: boolean;
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  estimatedTime: string;
+  suggestedAssignee: string | null;
+  assigneeId: string | null;
+  category: string;
+  suggestedDeadline: string | null;
+  requiredSkills: string[];
+  dependencies: string[];
+  targetListName: string;
+  listId: string;
+}
+
+export interface AITaskGeneratorInput {
+  projectName: string;
+  projectDescription: string;
+  projectType: ProjectType;
+  teamSize: string;
+  projectDuration: string;
 }
 
 export interface List {

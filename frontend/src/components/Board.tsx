@@ -9,6 +9,7 @@ import {
   type NewOfflineAction,
 } from "../utils/offlineSync";
 import { ActivitySidebar } from "./ActivitySidebar";
+import { AITaskGeneratorModal } from "./AITaskGeneratorModal";
 import { BoardFilterBar } from "./BoardFilterBar";
 import { CardModal } from "./CardModal";
 import { ConnectionBanner, ConnectionStatusPill } from "./ConnectionBanner";
@@ -177,6 +178,7 @@ export function Board({
   const [historyCardId, setHistoryCardId] = useState<string | null>(null);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [isMembersOpen, setIsMembersOpen] = useState(false);
+  const [isAIGeneratorOpen, setIsAIGeneratorOpen] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
   const [addingList, setAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState("");
@@ -477,6 +479,11 @@ export function Board({
         | "assigneeId"
         | "labels"
         | "dueDate"
+        | "priority"
+        | "estimatedTime"
+        | "category"
+        | "requiredSkills"
+        | "dependencies"
       >
     >
   ) => {
@@ -516,6 +523,17 @@ export function Board({
         : {}),
       ...(patch.labels !== undefined ? { labels: patch.labels } : {}),
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+      ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+      ...(patch.estimatedTime !== undefined
+        ? { estimatedTime: patch.estimatedTime }
+        : {}),
+      ...(patch.category !== undefined ? { category: patch.category } : {}),
+      ...(patch.requiredSkills !== undefined
+        ? { requiredSkills: patch.requiredSkills }
+        : {}),
+      ...(patch.dependencies !== undefined
+        ? { dependencies: patch.dependencies }
+        : {}),
     };
 
     if (!socket.connected || !navigator.onLine) {
@@ -738,6 +756,27 @@ export function Board({
           {!isReadOnly && (
             <button
               type="button"
+              onClick={() => setIsAIGeneratorOpen(true)}
+              className="flex items-center gap-1.5 rounded-md bg-white/20 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-white/30"
+            >
+              <svg
+                className="h-3.5 w-3.5 text-amber-200"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+              </svg>
+              <span>AI Task Generator</span>
+            </button>
+          )}
+
+          {!isReadOnly && (
+            <button
+              type="button"
               onClick={handleUndoClick}
               disabled={isUndoing || connectionStatus !== "online"}
               title="Undo your last action (Ctrl+Z)"
@@ -919,6 +958,33 @@ export function Board({
           onMembersChanged={(msg) => {
             if (msg) showToast(msg);
             void loadBoard();
+          }}
+        />
+      )}
+
+      {isAIGeneratorOpen && (
+        <AITaskGeneratorModal
+          currentBoard={board}
+          workspaces={workspaces}
+          onClose={() => setIsAIGeneratorOpen(false)}
+          onTasksCommitted={(committedBoardId, createdCards) => {
+            if (committedBoardId === board.id) {
+              setBoard((prev) => {
+                if (!prev) return prev;
+                let next = prev;
+                for (const c of createdCards) {
+                  next = applyCardToBoard(next, c, true);
+                }
+                return next;
+              });
+            } else {
+              onSelectBoard(committedBoardId);
+            }
+            showToast(
+              `Added ${createdCards.length} AI-generated ${
+                createdCards.length === 1 ? "task" : "tasks"
+              } to board!`
+            );
           }}
         />
       )}

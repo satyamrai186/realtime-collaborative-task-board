@@ -172,7 +172,12 @@ describe("Real-Time Sync Conflicts, Card Moves, Offline Replay & Undo", () => {
     expect(undoPayload.card.listId).toBe(seed.list1Id);
 
     // 2. Owner edits v3 -> v4, Member edits v4 -> v5; Owner undo MUST be rejected
-    const ownerEdit = waitForEvent(ownerSocket, "board_sync");
+    const ownerEdit = waitForEvent(
+      ownerSocket,
+      "board_sync",
+      3000,
+      (d) => d.card.version === 4
+    );
     ownerSocket.emit("card_update", {
       cardId: seed.cardId,
       title: "Owner Edit",
@@ -180,7 +185,12 @@ describe("Real-Time Sync Conflicts, Card Moves, Offline Replay & Undo", () => {
     });
     await ownerEdit;
 
-    const memberEdit = waitForEvent(memberSocket, "board_sync");
+    const memberEdit = waitForEvent(
+      memberSocket,
+      "board_sync",
+      3000,
+      (d) => d.card.version === 5
+    );
     memberSocket.emit("card_update", {
       cardId: seed.cardId,
       title: "Member Subsequent Edit",

@@ -19,6 +19,11 @@ export interface OfflineCardUpdateAction {
   assigneeId?: string | null;
   labels?: string[];
   dueDate?: string | null;
+  priority?: "High" | "Medium" | "Low" | null;
+  estimatedTime?: string | null;
+  category?: string | null;
+  requiredSkills?: string[];
+  dependencies?: string[];
   createdAt: string;
 }
 
@@ -85,6 +90,17 @@ export function enqueueOfflineAction(
       ...(action.assigneeId !== undefined ? { assigneeId: action.assigneeId } : {}),
       ...(action.labels !== undefined ? { labels: action.labels } : {}),
       ...(action.dueDate !== undefined ? { dueDate: action.dueDate } : {}),
+      ...(action.priority !== undefined ? { priority: action.priority } : {}),
+      ...(action.estimatedTime !== undefined
+        ? { estimatedTime: action.estimatedTime }
+        : {}),
+      ...(action.category !== undefined ? { category: action.category } : {}),
+      ...(action.requiredSkills !== undefined
+        ? { requiredSkills: action.requiredSkills }
+        : {}),
+      ...(action.dependencies !== undefined
+        ? { dependencies: action.dependencies }
+        : {}),
       createdAt: new Date().toISOString(),
     };
 
@@ -127,6 +143,17 @@ export function buildCardUpdatePayload(action: NewOfflineAction) {
     ...(action.assigneeId !== undefined ? { assigneeId: action.assigneeId } : {}),
     ...(action.labels !== undefined ? { labels: action.labels } : {}),
     ...(action.dueDate !== undefined ? { dueDate: action.dueDate } : {}),
+    ...(action.priority !== undefined ? { priority: action.priority } : {}),
+    ...(action.estimatedTime !== undefined
+      ? { estimatedTime: action.estimatedTime }
+      : {}),
+    ...(action.category !== undefined ? { category: action.category } : {}),
+    ...(action.requiredSkills !== undefined
+      ? { requiredSkills: action.requiredSkills }
+      : {}),
+    ...(action.dependencies !== undefined
+      ? { dependencies: action.dependencies }
+      : {}),
   };
 }
 

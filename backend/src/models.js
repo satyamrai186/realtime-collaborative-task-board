@@ -57,6 +57,11 @@ const cardSchema = new Schema(
     assigneeId: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
     labels: { type: [String], default: [] },
     dueDate: { type: Date, default: null, index: true },
+    priority: { type: String, enum: ["High", "Medium", "Low", null], default: null },
+    estimatedTime: { type: String, default: null },
+    category: { type: String, default: null },
+    requiredSkills: { type: [String], default: [] },
+    dependencies: { type: [String], default: [] },
   },
   { versionKey: false }
 );
@@ -131,6 +136,11 @@ export function serializeCard(card) {
     assigneeEmail: populatedAssignee ? populatedAssignee.email : null,
     labels: Array.isArray(card.labels) ? [...card.labels] : [],
     dueDate: card.dueDate ? new Date(card.dueDate).toISOString() : null,
+    priority: card.priority ?? null,
+    estimatedTime: card.estimatedTime ?? null,
+    category: card.category ?? null,
+    requiredSkills: Array.isArray(card.requiredSkills) ? [...card.requiredSkills] : [],
+    dependencies: Array.isArray(card.dependencies) ? [...card.dependencies] : [],
   };
 }
 

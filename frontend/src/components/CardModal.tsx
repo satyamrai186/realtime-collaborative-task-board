@@ -1,6 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { API_BASE_URL } from "../socket";
-import type { Card, CardComment, WorkspaceMemberInfo } from "../types/board";
+import type {
+  Card,
+  CardComment,
+  TaskPriority,
+  WorkspaceMemberInfo,
+} from "../types/board";
 import type { NewOfflineAction } from "../utils/offlineSync";
 
 interface CardModalProps {
@@ -13,7 +18,15 @@ interface CardModalProps {
     patch: Partial<
       Pick<
         NewOfflineAction,
-        "title" | "description" | "assigneeId" | "labels" | "dueDate"
+        | "title"
+        | "description"
+        | "assigneeId"
+        | "labels"
+        | "dueDate"
+        | "priority"
+        | "estimatedTime"
+        | "requiredSkills"
+        | "dependencies"
       >
     >
   ) => void;
@@ -54,6 +67,16 @@ export function CardModal({
   );
   const [labelsInput, setLabelsInput] = useState(card.labels.join(", "));
   const [dueLocal, setDueLocal] = useState(toDatetimeLocalValue(card.dueDate));
+  const [priority, setPriority] = useState<string>(card.priority ?? "");
+  const [estimatedTime, setEstimatedTime] = useState<string>(
+    card.estimatedTime ?? ""
+  );
+  const [skillsInput, setSkillsInput] = useState<string>(
+    (card.requiredSkills ?? []).join(", ")
+  );
+  const [depsInput, setDepsInput] = useState<string>(
+    (card.dependencies ?? []).join(", ")
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -68,6 +91,10 @@ export function CardModal({
     setAssigneeId(card.assigneeId !== null ? String(card.assigneeId) : "");
     setLabelsInput(card.labels.join(", "));
     setDueLocal(toDatetimeLocalValue(card.dueDate));
+    setPriority(card.priority ?? "");
+    setEstimatedTime(card.estimatedTime ?? "");
+    setSkillsInput((card.requiredSkills ?? []).join(", "));
+    setDepsInput((card.dependencies ?? []).join(", "));
     setConfirmDelete(false);
   }, [card]);
 
@@ -125,6 +152,16 @@ export function CardModal({
       assigneeId: assigneeId || null,
       labels: Array.from(activeLabelSet),
       dueDate: dueLocal ? new Date(dueLocal).toISOString() : null,
+      priority: (priority || null) as TaskPriority | null,
+      estimatedTime: estimatedTime.trim() ? estimatedTime.trim() : null,
+      requiredSkills: skillsInput
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      dependencies: depsInput
+        .split(",")
+        .map((d) => d.trim())
+        .filter(Boolean),
     });
     onClose();
   };
@@ -275,6 +312,69 @@ export function CardModal({
                 value={dueLocal}
                 disabled={isReadOnly}
                 onChange={(e) => setDueLocal(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Priority
+              </label>
+              <select
+                value={priority}
+                disabled={isReadOnly}
+                onChange={(e) => setPriority(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+              >
+                <option value="">None</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Estimated Time
+              </label>
+              <input
+                type="text"
+                value={estimatedTime}
+                disabled={isReadOnly}
+                onChange={(e) => setEstimatedTime(e.target.value)}
+                placeholder="e.g. 4 hours"
+                className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Required Skills
+              </label>
+              <input
+                type="text"
+                value={skillsInput}
+                disabled={isReadOnly}
+                onChange={(e) => setSkillsInput(e.target.value)}
+                placeholder="React, MongoDB"
+                className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Dependencies
+              </label>
+              <input
+                type="text"
+                value={depsInput}
+                disabled={isReadOnly}
+                onChange={(e) => setDepsInput(e.target.value)}
+                placeholder="Requirement Analysis"
                 className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-60"
               />
             </div>

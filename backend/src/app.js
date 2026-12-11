@@ -23,6 +23,16 @@ import {
   serializeComment,
   serializeNotification,
 } from "./models.js";
+import {
+  AIConfigError,
+  AIUpstreamError,
+  AIValidationError,
+  createRateLimiter,
+  generateProjectTasks,
+  regenerateSingleTask,
+  validateGeneratePayload,
+  validateRegeneratePayload,
+} from "./aiTaskGenerator.js";
 
 const DEFAULT_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
 const MENTION_RE = /@([a-zA-Z0-9._-]+)/g;
@@ -86,10 +96,14 @@ function classifyCardAction(prevState, updates) {
   return "edited_card";
 }
 
-export function createApp() {
+export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } = {}) {
   const allowedOrigins = getAllowedOrigins();
   const app = express();
   const httpServer = http.createServer(app);
+  const checkAIRateLimit = createRateLimiter({
+    maxRequests: aiRateLimitMax,
+    windowMs: aiRateLimitWindowMs,
+  });
 
   const io = new SocketIOServer(httpServer, {
     cors: {
@@ -718,6 +732,280 @@ export function createApp() {
   });
 
   // -------------------------------------------------------------------------
+  // AI Task Generator Routes (Protected, Rate-Limited, Validated)
+  // -------------------------------------------------------------------------
+  async function resolveEditableBoard(boardId, userId) {
+    if (!mongoose.isValidObjectId(boardId)) {
+      return { status: 404, error: "Board not found" };
+    }
+    const board = await Board.findById(boardId);
+    if (!board) {
+      return { status: 404, error: "Board not found" };
+    }
+    const role = await getWorkspaceRole(userId, board.workspaceId);
+    if (!role || !EDITABLE_ROLES.has(role)) {
+      return { status: 403, error: "Forbidden: Viewers and non-members cannot generate or add tasks" };
+    }
+    return { board, role };
+  }
+
+  async function getBoardContextForAI(board) {
+    const [lists, members] = await Promise.all([
+      List.find({ boardId: board._id }).sort({ position: 1, _id: 1 }).lean(),
+      WorkspaceMember.find({ workspaceId: board.workspaceId }).populate("userId", "email"),
+    ]);
+    return {
+      lists,
+      members: members.filter((m) => m.userId),
+      listNames: lists.map((l) => l.title),
+      memberEmails: members.filter((m) => m.userId).map((m) => m.userId.email),
+    };
+  }
+
+  function sendAIError(res, err) {
+    if (err instanceof AIValidationError || err instanceof AIConfigError || err instanceof AIUpstreamError) {
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    }
+    console.error("[AI Generator] Unexpected error:", err);
+    return res.status(500).json({ error: "Unexpected error while generating tasks." });
+  }
+
+  app.post("/api/boards/:boardId/ai/generate-tasks", requireAuth, async (req, res) => {
+    const resolved = await resolveEditableBoard(req.params.boardId, req.user._id);
+    if (resolved.error) {
+      return res.status(resolved.status).json({ error: resolved.error });
+    }
+
+    const rate = checkAIRateLimit(req.user._id);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Rate limit exceeded. Try again in ${rate.retryAfterSeconds}s.`,
+        code: "RATE_LIMITED",
+      });
+    }
+
+    try {
+      const input = validateGeneratePayload(req.body);
+      const ctx = await getBoardContextForAI(resolved.board);
+      const tasks = await generateProjectTasks(input, ctx);
+      return res.json({ tasks });
+    } catch (err) {
+      return sendAIError(res, err);
+    }
+  });
+
+  app.post("/api/boards/:boardId/ai/regenerate-task", requireAuth, async (req, res) => {
+    const resolved = await resolveEditableBoard(req.params.boardId, req.user._id);
+    if (resolved.error) {
+      return res.status(resolved.status).json({ error: resolved.error });
+    }
+
+    const rate = checkAIRateLimit(req.user._id);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Rate limit exceeded. Try again in ${rate.retryAfterSeconds}s.`,
+        code: "RATE_LIMITED",
+      });
+    }
+
+    try {
+      const input = validateRegeneratePayload(req.body);
+      const ctx = await getBoardContextForAI(resolved.board);
+      const task = await regenerateSingleTask(input, ctx);
+      return res.json({ task });
+    } catch (err) {
+      return sendAIError(res, err);
+    }
+  });
+
+  app.post("/api/boards/:boardId/ai/commit-tasks", requireAuth, async (req, res) => {
+    const resolved = await resolveEditableBoard(req.params.boardId, req.user._id);
+    if (resolved.error) {
+      return res.status(resolved.status).json({ error: resolved.error });
+    }
+
+    const rawTasks = req.body?.tasks;
+    if (!Array.isArray(rawTasks) || rawTasks.length === 0 || rawTasks.length > 50) {
+      return res.status(400).json({ error: "Provide between 1 and 50 tasks to save." });
+    }
+
+    const { board } = resolved;
+    const { lists, members } = await getBoardContextForAI(board);
+    if (lists.length === 0) {
+      return res.status(400).json({ error: "Target board has no lists." });
+    }
+
+    const listById = new Map(lists.map((l) => [String(l._id), l]));
+    const listByName = new Map(lists.map((l) => [l.title.trim().toLowerCase(), l]));
+    const fallbackList = lists[0];
+
+    const memberById = new Map(members.map((m) => [String(m.userId._id), m.userId]));
+    const memberByEmail = new Map(
+      members.map((m) => [m.userId.email.toLowerCase(), m.userId])
+    );
+    const memberByHandle = new Map(
+      members.map((m) => [m.userId.email.split("@")[0].toLowerCase(), m.userId])
+    );
+
+    // Track running tail position per list so sequential dependencies preserve exact order
+    const listTailPos = new Map();
+    const listIds = lists.map((l) => l._id);
+    const existingCards = await Card.find({ listId: { $in: listIds } })
+      .select("listId position")
+      .lean();
+    for (const c of existingCards) {
+      const k = String(c.listId);
+      const prevMax = listTailPos.get(k) ?? 0;
+      if (c.position > prevMax) listTailPos.set(k, c.position);
+    }
+
+    const docsToCreate = [];
+    for (let i = 0; i < rawTasks.length; i += 1) {
+      const item = rawTasks[i];
+      if (!item || typeof item !== "object") {
+        return res.status(400).json({ error: `Task at index ${i} must be an object.` });
+      }
+      const title = String(item.title ?? "").trim();
+      if (!title) {
+        return res.status(400).json({ error: `Task at index ${i} is missing a title.` });
+      }
+
+      let targetList = null;
+      if (item.listId && listById.has(String(item.listId))) {
+        targetList = listById.get(String(item.listId));
+      } else if (item.targetListName) {
+        targetList = listByName.get(String(item.targetListName).trim().toLowerCase()) || null;
+      }
+      if (!targetList) targetList = fallbackList;
+
+      const listKey = String(targetList._id);
+      const nextPosition = (listTailPos.get(listKey) ?? 0) + 1024;
+      listTailPos.set(listKey, nextPosition);
+
+      const priority = ["High", "Medium", "Low"].includes(item.priority)
+        ? item.priority
+        : "Medium";
+
+      const category = item.category ? String(item.category).trim().slice(0, 60) : null;
+      const estimatedTime = item.estimatedTime
+        ? String(item.estimatedTime).trim().slice(0, 60)
+        : null;
+      const requiredSkills = Array.isArray(item.requiredSkills)
+        ? item.requiredSkills.map((s) => String(s).trim()).filter(Boolean).slice(0, 8)
+        : [];
+      const dependencies = Array.isArray(item.dependencies)
+        ? item.dependencies.map((d) => String(d).trim()).filter(Boolean).slice(0, 8)
+        : [];
+
+      let assigneeId = null;
+      if (item.assigneeId && memberById.has(String(item.assigneeId))) {
+        assigneeId = memberById.get(String(item.assigneeId))._id;
+      } else if (item.suggestedAssignee) {
+        const hint = String(item.suggestedAssignee).trim().toLowerCase();
+        const matched = memberByEmail.get(hint) || memberByHandle.get(hint);
+        if (matched) assigneeId = matched._id;
+      }
+
+      let dueDate = null;
+      if (item.suggestedDeadline) {
+        const dt = new Date(item.suggestedDeadline);
+        if (!Number.isNaN(dt.getTime())) dueDate = dt;
+      }
+
+      const rawLabels = Array.isArray(item.labels) ? item.labels : [];
+      const labels = Array.from(
+        new Set(
+          [
+            ...(category ? [category] : []),
+            ...rawLabels.map((l) => String(l).trim()),
+          ].filter(Boolean)
+        )
+      ).slice(0, 6);
+
+      docsToCreate.push({
+        title: title.slice(0, 200),
+        description: item.description ? String(item.description).trim() : null,
+        listId: targetList._id,
+        position: nextPosition,
+        version: 1,
+        assigneeId,
+        labels,
+        dueDate,
+        priority,
+        estimatedTime,
+        category,
+        requiredSkills,
+        dependencies,
+      });
+    }
+
+    const createdDocs = await Card.insertMany(docsToCreate);
+    const populatedCards = await Card.find({
+      _id: { $in: createdDocs.map((d) => d._id) },
+    })
+      .sort({ _id: 1 })
+      .populate("assigneeId", "email");
+
+    const serializedCards = populatedCards.map(serializeCard);
+
+    const logDocs = await ActivityLog.insertMany(
+      serializedCards.map((c) => ({
+        boardId: board._id,
+        cardId: c.id,
+        userId: req.user._id,
+        actionType: "created_card",
+        previousState: null,
+        newState: c,
+      }))
+    );
+
+    const populatedLogs = await ActivityLog.find({
+      _id: { $in: logDocs.map((l) => l._id) },
+    }).populate("userId", "email");
+
+    for (const cardDto of serializedCards) {
+      io.emit("board_sync", {
+        event: "board_sync",
+        sourceSid: null,
+        serverTimestamp: new Date().toISOString(),
+        card: cardDto,
+      });
+
+      if (cardDto.assigneeId && cardDto.assigneeId !== String(req.user._id)) {
+        await createAndEmitNotification(
+          cardDto.assigneeId,
+          cardDto.id,
+          "assignment",
+          `${req.user.email} assigned you to '${cardDto.title}'.`
+        );
+      }
+      if (cardDto.dueDate) {
+        const nowMs = Date.now();
+        const dueMs = new Date(cardDto.dueDate).getTime();
+        if (dueMs >= nowMs && dueMs <= nowMs + 24 * 60 * 60 * 1000) {
+          await createAndEmitNotification(
+            cardDto.assigneeId || req.user._id,
+            cardDto.id,
+            "due_soon",
+            `Card '${cardDto.title}' is due within 24 hours.`
+          );
+        }
+      }
+    }
+
+    for (const logDoc of populatedLogs) {
+      io.emit("activity_logged", serializeActivity(logDoc));
+    }
+
+    return res.status(201).json({
+      count: serializedCards.length,
+      cards: serializedCards,
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Socket.IO JWT Auth Middleware & Custom Sync Protocol
   // -------------------------------------------------------------------------
   io.use(async (socket, next) => {
@@ -930,6 +1218,57 @@ export function createApp() {
         }
       }
 
+      if ("priority" in data) {
+        if (data.priority === null || data.priority === "") {
+          updates.priority = null;
+        } else if (["High", "Medium", "Low"].includes(data.priority)) {
+          updates.priority = data.priority;
+        } else {
+          socket.emit("card_update_rejected", {
+            reason: "invalid_payload",
+            cardId: String(cardId),
+            message: "Priority must be High, Medium, or Low.",
+          });
+          return;
+        }
+      }
+
+      if ("estimatedTime" in data) {
+        updates.estimatedTime = data.estimatedTime
+          ? String(data.estimatedTime).trim().slice(0, 60)
+          : null;
+      }
+
+      if ("category" in data) {
+        updates.category = data.category
+          ? String(data.category).trim().slice(0, 60)
+          : null;
+      }
+
+      if ("requiredSkills" in data) {
+        if (!Array.isArray(data.requiredSkills)) {
+          socket.emit("card_update_rejected", {
+            reason: "invalid_payload",
+            cardId: String(cardId),
+            message: "requiredSkills must be an array.",
+          });
+          return;
+        }
+        updates.requiredSkills = data.requiredSkills.map((s) => String(s).trim()).filter(Boolean);
+      }
+
+      if ("dependencies" in data) {
+        if (!Array.isArray(data.dependencies)) {
+          socket.emit("card_update_rejected", {
+            reason: "invalid_payload",
+            cardId: String(cardId),
+            message: "dependencies must be an array.",
+          });
+          return;
+        }
+        updates.dependencies = data.dependencies.map((d) => String(d).trim()).filter(Boolean);
+      }
+
       if (Object.keys(updates).length === 0) {
         socket.emit("card_update_rejected", {
           reason: "no_changes",
@@ -1097,6 +1436,11 @@ export function createApp() {
               assigneeId: prev.assigneeId ?? null,
               labels: Array.isArray(prev.labels) ? prev.labels : [],
               dueDate: prev.dueDate ? new Date(prev.dueDate) : null,
+              priority: prev.priority ?? null,
+              estimatedTime: prev.estimatedTime ?? null,
+              category: prev.category ?? null,
+              requiredSkills: Array.isArray(prev.requiredSkills) ? prev.requiredSkills : [],
+              dependencies: Array.isArray(prev.dependencies) ? prev.dependencies : [],
             },
             $inc: { version: 1 },
           },

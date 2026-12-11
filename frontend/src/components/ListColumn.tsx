@@ -229,6 +229,29 @@ export function ListColumn({
                         {card.title}
                       </button>
 
+                      {(card.priority || card.estimatedTime) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {card.priority && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                card.priority === "High"
+                                  ? "bg-rose-100 text-rose-700"
+                                  : card.priority === "Low"
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {card.priority}
+                            </span>
+                          )}
+                          {card.estimatedTime && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                              {card.estimatedTime}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       {/* Card Footer Badges + Avatar */}
                       <div className="mt-2.5 flex items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-slate-500">

@@ -97,7 +97,7 @@ export function connectSocket(baseUrl, token) {
   });
 }
 
-export function waitForEvent(client, eventName, timeoutMs = 3000) {
+export function waitForEvent(client, eventName, timeoutMs = 3000, predicate = null) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       client.off(eventName, onEvent);
@@ -105,10 +105,12 @@ export function waitForEvent(client, eventName, timeoutMs = 3000) {
     }, timeoutMs);
 
     function onEvent(payload) {
+      if (predicate && !predicate(payload)) return;
       clearTimeout(timer);
+      client.off(eventName, onEvent);
       resolve(payload);
     }
 
-    client.once(eventName, onEvent);
+    client.on(eventName, onEvent);
   });
 }

@@ -91,11 +91,15 @@ Open two terminals from the repository root (`Real-Time Collaborative Task Board
 ```powershell
 cd backend
 npm install
-# Optional: copy .env.example to .env and set MONGODB_URI for MongoDB Atlas.
-# If MONGODB_URI is left empty, mongodb-memory-server starts automatically.
+# Copy .env.example to .env and configure:
+#   MONGODB_URI=...       (optional locally; auto-starts mongodb-memory-server if empty)
+#   GEMINI_API_KEY=...    (or OPENAI_API_KEY=... for the AI Task Generator)
 npm run dev
 ```
 Starts the Express + Socket.IO server on `http://127.0.0.1:5000` and automatically seeds demo accounts and a starter Kanban board.
+
+### AI Task Generator Setup
+Set **either** `GEMINI_API_KEY` (Google Gemini) **or** `OPENAI_API_KEY` (or `AI_API_KEY` + optional `AI_BASE_URL` / `AI_MODEL`) in `backend/.env`. Keys remain strictly server-side; if no AI key is configured, the API explicitly returns `503 AI_NOT_CONFIGURED` rather than generating fake tasks.
 
 ### 2. Frontend Terminal (`frontend/`)
 ```powershell
@@ -111,7 +115,7 @@ Open `http://localhost:5173` in your browser.
   - Root directory: `backend`
   - Build command: `npm install`
   - Start command: `npm start`
-  - Environment variables: `MONGODB_URI`, `JWT_SECRET` (32+ char secret), `ALLOWED_ORIGINS` (your Vercel URL).
+  - Environment variables: `MONGODB_URI`, `JWT_SECRET` (32+ char secret), `ALLOWED_ORIGINS` (your Vercel URL), plus `GEMINI_API_KEY` or `OPENAI_API_KEY` (`AI_API_KEY`) for the AI Task Generator.
 - **Frontend (Vercel):**
   - Root directory: `frontend`
   - Build command: `npm run build` (`dist/`)
@@ -121,8 +125,8 @@ Open `http://localhost:5173` in your browser.
 
 ## Automated Tests & 50-Client Load Test
 
-### Automated `vitest` Suite (9/9 Passing)
-Tests cover JWT handshake rejection, Viewer WebSocket tamper prevention, HTTP RBAC, immediate live socket disconnection on member revocation, `@mention` / assignment / `<24h` due-date notifications, simultaneous edits, simultaneous card moves, offline reconnect syncing, and version-checked undo:
+### Automated `vitest` Suite (17/17 Passing)
+Tests cover JWT handshake rejection, Viewer WebSocket tamper prevention, HTTP RBAC, immediate live socket disconnection on member revocation, `@mention` / assignment / `<24h` due-date notifications, simultaneous edits, simultaneous card moves, offline reconnect syncing, version-checked undo, and the AI Task Generator (RBAC, input validation, `AI_NOT_CONFIGURED` `503` handling, OpenAI/Gemini generation & per-task regeneration, upstream error handling, rate limiting, and `commit-tasks` persistence/ordering):
 
 ```powershell
 cd backend
