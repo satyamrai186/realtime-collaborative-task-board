@@ -54,7 +54,7 @@ export function NotificationBell() {
     };
   }, [open]);
 
-  const markAsRead = async (id: number) => {
+  const markAsRead = async (id: string) => {
     const token = localStorage.getItem("auth_token") ?? "";
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))

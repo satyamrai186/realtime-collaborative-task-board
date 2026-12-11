@@ -17,7 +17,7 @@ interface CardModalProps {
       >
     >
   ) => void;
-  onDelete: (cardId: number) => Promise<void>;
+  onDelete: (cardId: string) => Promise<void>;
 }
 
 const PRESET_LABELS = [
@@ -122,7 +122,7 @@ export function CardModal({
     onSave(card, {
       title: title.trim(),
       description: description.trim() ? description.trim() : null,
-      assigneeId: assigneeId ? Number(assigneeId) : null,
+      assigneeId: assigneeId || null,
       labels: Array.from(activeLabelSet),
       dueDate: dueLocal ? new Date(dueLocal).toISOString() : null,
     });

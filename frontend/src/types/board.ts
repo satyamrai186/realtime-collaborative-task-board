@@ -1,57 +1,57 @@
 export type WorkspaceRole = "Owner" | "Admin" | "Member" | "Viewer";
 
 export interface AuthUser {
-  id: number;
+  id: string;
   email: string;
 }
 
 export interface WorkspaceSummary {
-  id: number;
+  id: string;
   name: string;
   role: WorkspaceRole;
-  boards: { id: number; title: string }[];
+  boards: { id: string; title: string }[];
 }
 
 export interface WorkspaceMemberInfo {
-  userId: number;
+  userId: string;
   email: string;
   role: WorkspaceRole;
 }
 
 export interface Card {
-  id: number;
+  id: string;
   title: string;
   description: string | null;
-  listId: number;
+  listId: string;
   position: number;
   version: number;
-  assigneeId: number | null;
+  assigneeId: string | null;
   assigneeEmail: string | null;
   labels: string[];
   dueDate: string | null;
 }
 
 export interface List {
-  id: number;
+  id: string;
   title: string;
-  boardId: number;
+  boardId: string;
   position: number;
   cards: Card[];
 }
 
 export interface Board {
-  id: number;
+  id: string;
   title: string;
-  workspaceId: number;
+  workspaceId: string;
   currentUserRole: WorkspaceRole;
   members: WorkspaceMemberInfo[];
   lists: List[];
 }
 
 export interface CardComment {
-  id: number;
-  cardId: number;
-  userId: number;
+  id: string;
+  cardId: string;
+  userId: string;
   userEmail: string;
   body: string;
   createdAt: string;
@@ -72,7 +72,7 @@ export interface CardUpdateRejectedEvent {
     | "invalid_payload"
     | "no_changes"
     | "server_error";
-  cardId?: number;
+  cardId?: string;
   expectedVersion?: number;
   currentVersion?: number;
   message: string;
@@ -82,16 +82,16 @@ export interface CardUpdateRejectedEvent {
 export interface UnauthorizedActionEvent {
   reason: string;
   role?: WorkspaceRole | null;
-  cardId?: number;
+  cardId?: string;
   message: string;
   latestCard?: Card | null;
 }
 
 export interface ActivityLogEntry {
-  id: number;
-  boardId: number;
-  cardId: number | null;
-  userId: number;
+  id: string;
+  boardId: string;
+  cardId: string | null;
+  userId: string;
   userEmail: string;
   actionType: string;
   previousState: Partial<Card> | null;
@@ -101,9 +101,9 @@ export interface ActivityLogEntry {
 }
 
 export interface AppNotification {
-  id: number;
-  userId: number;
-  cardId: number | null;
+  id: string;
+  userId: string;
+  cardId: string | null;
   type: string;
   message: string;
   isRead: boolean;
@@ -114,7 +114,7 @@ export type DueDateFilter = "all" | "overdue" | "due_this_week" | "no_due_date";
 
 export interface BoardFilters {
   query: string;
-  assigneeId: number | "all" | "unassigned";
+  assigneeId: string; // "all" | "unassigned" | <userId>
   label: string;
   dueFilter: DueDateFilter;
 }

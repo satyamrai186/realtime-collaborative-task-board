@@ -11,7 +11,7 @@ export default function App() {
   );
   const [user, setUser] = useState<AuthUser | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const [activeBoardId, setActiveBoardId] = useState<number | null>(null);
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [loadingSession, setLoadingSession] = useState(Boolean(token));
 
@@ -39,7 +39,7 @@ export default function App() {
         wsList.find((w) => w.boards.length > 0)?.boards[0]?.id ?? null;
       setActiveBoardId(firstBoardId);
     } catch {
-      setAuthNotice("Unable to connect to Flask backend.");
+      setAuthNotice("Unable to connect to Express backend.");
     } finally {
       setLoadingSession(false);
     }

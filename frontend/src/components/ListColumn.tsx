@@ -6,11 +6,11 @@ interface ListColumnProps {
   list: List;
   isReadOnly: boolean;
   isDragBlocked: boolean;
-  pendingCardIds: Set<number>;
-  queuedCardIds: Set<number>;
-  onAddCard: (listId: number, title: string) => Promise<void>;
+  pendingCardIds: Set<string>;
+  queuedCardIds: Set<string>;
+  onAddCard: (listId: string, title: string) => Promise<void>;
   onSelectCard: (card: Card) => void;
-  onOpenHistory: (cardId: number) => void;
+  onOpenHistory: (cardId: string) => void;
 }
 
 const STRIP_COLORS: Record<string, string> = {

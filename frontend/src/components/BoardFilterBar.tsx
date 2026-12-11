@@ -50,13 +50,11 @@ export function BoardFilterBar({
 
         <select
           aria-label="Filter by assignee"
-          value={String(filters.assigneeId)}
+          value={filters.assigneeId}
           onChange={(e) => {
-            const val = e.target.value;
             onChange({
               ...filters,
-              assigneeId:
-                val === "all" || val === "unassigned" ? val : Number(val),
+              assigneeId: e.target.value,
             });
           }}
           className="rounded-md border border-white/25 bg-white/15 px-2.5 py-1.5 text-xs font-medium text-white focus:border-white/50 focus:outline-none [&>option]:text-slate-900"

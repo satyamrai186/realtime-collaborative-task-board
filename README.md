@@ -1,13 +1,15 @@
-# Real-Time Collaborative Task Board
+# Real-Time Collaborative Task Board (MERN Stack)
 
-A Trello-style collaborative Kanban board built from scratch with **custom real-time synchronization**, **optimistic concurrency control**, **offline action queueing**, **strict server-side RBAC**, **activity history with version-checked undo**, and **in-app notifications**—without using third-party sync engines (e.g., Liveblocks, Firebase).
+A Trello-style collaborative Kanban board built on the **MERN Stack (MongoDB, Express, React, Node.js)** with a **custom Socket.IO real-time sync engine**, **optimistic concurrency control**, **offline action queueing**, **strict server-side RBAC**, **activity history with version-checked undo**, and **in-app notifications**—without third-party sync engines (e.g., Liveblocks, Firebase).
+
+*(Note: The original Python/Flask + SQLAlchemy prototype is preserved on the `flask-backup` git branch.)*
 
 ## Tech Stack
 
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS v4, `@hello-pangea/dnd`, `socket.io-client` (deployable to **Vercel**)
-- **Backend:** Python 3.12, Flask, Flask-SocketIO, `simple-websocket`, PyJWT (deployable to **Render**)
-- **Database:** SQLAlchemy 2.0 with SQLite (WAL mode) locally, PostgreSQL in production
-- **Testing & Load Verification:** `pytest`, `python-socketio[asyncio_client]`, `aiohttp`
+- **MongoDB + Mongoose:** Document persistence for Users, Workspaces, WorkspaceMembers, Boards, Lists, Cards, Comments, ActivityLogs, and Notifications (supports **MongoDB Atlas** via `MONGODB_URI`, with zero-config `mongodb-memory-server` fallback for instant local dev/testing)
+- **Express.js + Node.js + Socket.IO:** REST API + custom WebSocket synchronization server with PyJWT-compatible `jsonwebtoken` auth & `bcryptjs` hashing
+- **React + TypeScript + Vite:** Trello-style UI styled with Tailwind CSS v4, `@hello-pangea/dnd` drag-and-drop, and `socket.io-client`
+- **Testing & Load Verification:** `vitest`, `supertest`, `socket.io-client`
 
 ---
 
@@ -23,21 +25,21 @@ flowchart LR
         UI --> Queue
     end
 
-    subgraph Server["Flask-SocketIO Server (Render)"]
-        REST["REST API (Auth, Boards, Members, Activity, Notifications)"]
-        WS["SocketIO Gateway (JWT Connect Auth + RBAC)"]
+    subgraph Server["Node.js + Express + Socket.IO (Render)"]
+        REST["Express REST API (Auth, Boards, Members, Activity, Notifications)"]
+        WS["Socket.IO Gateway (JWT Auth Middleware + RBAC)"]
         Sync["Atomic Version Check + Conflict Resolver"]
         REST --> Sync
         WS --> Sync
     end
 
-    subgraph Storage["Relational Database"]
-        DB[("SQLite WAL / PostgreSQL")]
+    subgraph Storage["MongoDB Database"]
+        DB[("MongoDB Atlas / Memory Server")]
     end
 
     Client -- "HTTPS + Bearer JWT" --> REST
     Client <-- "WebSocket (card_update, board_sync, undo, notifications)" --> WS
-    Sync <-- "SQLAlchemy 2.0 (UPDATE ... WHERE version = expected)" --> DB
+    Sync <-- "Mongoose (Card.findOneAndUpdate _id + version)" --> DB
 ```
 
 ### Real-Time Sync & Conflict Resolution Flow
@@ -46,16 +48,16 @@ flowchart LR
 sequenceDiagram
     participant TabA as Client A (v1)
     participant TabB as Client B (v1)
-    participant Server as Flask-SocketIO + DB
+    participant Server as Express + Socket.IO + MongoDB
 
     TabA->>TabA: Optimistic UI move (v1)
     TabB->>TabB: Optimistic UI move (v1)
     TabA->>Server: emit card_update (version=1)
-    Server->>Server: UPDATE cards SET ..., version=2 WHERE id=1 AND version=1 (rowcount=1)
+    Server->>Server: findOneAndUpdate({_id, version: 1}, {$inc: {version: 1}}) -> updated (v2)
     Server-->>TabA: broadcast board_sync (version=2)
     Server-->>TabB: broadcast board_sync (version=2)
     TabB->>Server: emit card_update (version=1)
-    Server->>Server: UPDATE ... WHERE id=1 AND version=1 (rowcount=0)
+    Server->>Server: findOneAndUpdate({_id, version: 1}) -> null (conflict)
     Server-->>TabB: emit card_update_rejected (reason=version_conflict, latestCard=v2)
     TabB->>TabB: Overwrite local card with latestCard (v2) and show conflict notice
 ```
@@ -64,18 +66,20 @@ sequenceDiagram
 
 ## Syncing, Versioning & Conflict Handling
 
-1. **Optimistic UI:** Dragging or editing a card updates React state immediately while keeping the card's `version` unchanged until the server confirms.
-2. **Fractional Positioning:** Lists and cards use floating-point `position` values (`1024.0`, `2048.0`, ...). Moving a card between two adjacent cards computes `(prev + next) / 2`, updating only the moved card instead of mutating sibling rows.
-3. **Atomic Optimistic Locking:** Every `card_update` includes the client's `version`. The backend runs an atomic conditional SQL statement:
-   ```sql
-   UPDATE cards
-   SET list_id = :list_id, position = :position, version = version + 1
-   WHERE id = :card_id AND version = :incoming_version;
+1. **Optimistic UI:** Dragging or editing a card updates React state immediately while keeping `card.version` unchanged locally until the server confirms.
+2. **Fractional Positioning:** Lists and cards use floating-point `position` values (`1024`, `2048`, ...). Moving a card between two adjacent cards calculates `(prev + next) / 2`, mutating only the moved card instead of sibling cards.
+3. **Atomic Optimistic Locking in MongoDB:** Every `card_update` includes the client's `version`. The backend runs a single atomic document update:
+   ```js
+   Card.findOneAndUpdate(
+     { _id: cardId, version: incomingVersion },
+     { $set: updates, $inc: { version: 1 } },
+     { new: true }
+   )
    ```
-   - **`rowcount == 1`:** Update commits alongside an `ActivityLog` entry, and `board_sync` (`version + 1`) broadcasts to all connected clients.
-   - **`rowcount == 0`:** Another user updated the card first. The backend emits `card_update_rejected` (`version_conflict`) **only to the stale sender** with `latestCard` from the database so their UI overwrites cleanly and shows a conflict alert.
-4. **Offline Queue & Reconnect Replay:** When offline (`!socket.connected || !navigator.onLine`), mutations are stored in `localStorage` and coalesced per `cardId` (retaining the last confirmed server `version`). Upon `connect`, queued actions replay sequentially in FIFO order, awaiting either `board_sync` or `card_update_rejected` before removing each item.
-5. **Version-Checked Undo:** `undo_last_action` fetches the user's most recent non-undone `ActivityLog` on the board and verifies `current_card.version == last_log.new_state.version`. If another collaborator modified the card since, the undo is rejected (`"Cannot undo: item has been modified by someone else."`). Otherwise, `previous_state` is restored and `version` increments monotonically (`v + 1`).
+   - **Updated document returned:** An `ActivityLog` document is saved, and `board_sync` (`version + 1`) broadcasts to all connected clients.
+   - **`null` returned:** Another collaborator updated the card first. The backend emits `card_update_rejected` (`version_conflict`) **only to the stale socket** with `latestCard` from MongoDB so their UI overwrites cleanly and displays a conflict notice.
+4. **Offline Queue & Reconnect Replay:** While offline (`!socket.connected || !navigator.onLine`), edits/moves are saved to `localStorage` and coalesced per `cardId` (retaining the last confirmed `version`). Upon `connect`, queued actions replay sequentially in FIFO order, awaiting either `board_sync` or `card_update_rejected` before removing each item.
+5. **Version-Checked Undo:** `undo_last_action` fetches the user's latest non-undone `ActivityLog` on the board and verifies `currentCard.version === lastLog.newState.version`. If another collaborator edited the card since, the undo is rejected (`"Cannot undo: item has been modified by someone else."`). Otherwise, `previousState` is atomically restored and `version` increments monotonically (`v + 1`).
 
 ---
 
@@ -86,11 +90,12 @@ Open two terminals from the repository root (`Real-Time Collaborative Task Board
 ### 1. Backend Terminal (`backend/`)
 ```powershell
 cd backend
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe app.py
+npm install
+# Optional: copy .env.example to .env and set MONGODB_URI for MongoDB Atlas.
+# If MONGODB_URI is left empty, mongodb-memory-server starts automatically.
+npm run dev
 ```
-Starts the Flask-SocketIO server on `http://127.0.0.1:5000` and automatically seeds demo accounts and a starter Kanban board if the SQLite database is empty.
+Starts the Express + Socket.IO server on `http://127.0.0.1:5000` and automatically seeds demo accounts and a starter Kanban board.
 
 ### 2. Frontend Terminal (`frontend/`)
 ```powershell
@@ -100,12 +105,13 @@ npm run dev
 ```
 Open `http://localhost:5173` in your browser.
 
-### 3. Production Deployment (Render + Vercel)
+### 3. Production Deployment (Render + MongoDB Atlas + Vercel)
+- **Database (MongoDB Atlas):** Create a free M0 cluster and copy the `mongodb+srv://...` connection string.
 - **Backend (Render):**
-  - Build command: `pip install -r backend/requirements.txt`
-  - Start command: `gunicorn --chdir backend -k gthread -w 1 --threads 50 app:app`
-  - Environment variables: `DATABASE_URL` (Render PostgreSQL connection string), `JWT_SECRET_KEY` (32+ char secret), `ALLOWED_ORIGINS` (your Vercel frontend URL).
-  - Run a single worker (`-w 1 --threads 50`) so the in-memory `active_user_sids` revocation registry remains consistent across all live connections.
+  - Root directory: `backend`
+  - Build command: `npm install`
+  - Start command: `npm start`
+  - Environment variables: `MONGODB_URI`, `JWT_SECRET` (32+ char secret), `ALLOWED_ORIGINS` (your Vercel URL).
 - **Frontend (Vercel):**
   - Root directory: `frontend`
   - Build command: `npm run build` (`dist/`)
@@ -115,43 +121,44 @@ Open `http://localhost:5173` in your browser.
 
 ## Automated Tests & 50-Client Load Test
 
-### Automated `pytest` Suite (9/9 Passing)
-Covers JWT handshake rejection, Viewer WebSocket tamper prevention, HTTP RBAC, immediate live socket disconnection on member revocation, `@mention` / assignment / `<24h` due-date notifications, simultaneous edits, simultaneous card moves, offline reconnect syncing, and version-checked undo:
+### Automated `vitest` Suite (9/9 Passing)
+Tests cover JWT handshake rejection, Viewer WebSocket tamper prevention, HTTP RBAC, immediate live socket disconnection on member revocation, `@mention` / assignment / `<24h` due-date notifications, simultaneous edits, simultaneous card moves, offline reconnect syncing, and version-checked undo:
 
-```powershell
-.\backend\.venv\Scripts\python.exe -m pytest backend\tests -v
-```
-
-### 50-Client Concurrent Load Test (`backend/load_test.py`)
-With the backend running on `http://127.0.0.1:5000`:
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe load_test.py
+npm test
+```
+
+### 50-Client Concurrent Load Test (`backend/load_test.js`)
+With the MERN backend running on `http://127.0.0.1:5000`:
+```powershell
+cd backend
+npm run loadtest
 ```
 
 #### Observed Load Test Results
-`load_test.py` provisioned 50 users in a single workspace board with 5 cards, connected 50 `socketio.AsyncClient` WebSocket clients, released a simultaneous `asyncio.Barrier` burst of `50 × 3 = 150` `card_update` events across the 5 cards, caught `version_conflict` rejections, and verified 100% client-to-DB state convergence:
+`load_test.js` provisioned 50 users in a single workspace board with 5 cards, connected 50 `socket.io-client` WebSockets simultaneously, fired `50 × 3 = 150` concurrent `card_update` events across the 5 cards, caught `version_conflict` rejections, and verified 100% client-to-MongoDB state convergence:
 
 | Metric | Observed Result |
 | --- | --- |
 | Simulated Concurrent Clients | `50 / 50` connected |
 | Total `card_update` Events Emitted | `150` (`50 clients × 3 rounds`) |
-| Elapsed Burst & Verification Time | `1.96s` |
-| Accepted Updates (`version` increments) | `17` (matches `DB increments: 17`) |
-| Conflict Rejections Caught (`version_conflict`) | `133` |
+| Elapsed Burst & Verification Time | `0.90s` |
+| Accepted Updates (`version` increments) | `10` (matches `DB increments: 10`) |
+| Conflict Rejections Caught (`version_conflict`) | `140` |
 | Other Errors / Dropped Updates | `0` |
 | Clients Matching Final DB State | `50 / 50` |
 
 ```text
 ================ LOAD TEST SUMMARY ================
 Clients Connected        : 50/50
-Elapsed Time             : 1.96s
+Elapsed Time             : 0.90s
 Total Events Emitted     : 150
-Accepted Updates (v++)   : 17 (DB increments: 17)
-Conflict Rejections      : 133
+Accepted Updates (v++)   : 10 (DB increments: 10)
+Conflict Rejections      : 140
 Other Rejections         : 0
 Clients Matching DB      : 50/50
-Final DB Card Versions   : {5: 4, 6: 4, 7: 5, 8: 4, 9: 5}
+Final DB Card Versions   : { card_1: 3, card_2: 3, card_3: 3, card_4: 3, card_5: 3 }
 ===================================================
 ```
 
@@ -159,7 +166,7 @@ Final DB Card Versions   : {5: 4, 6: 4, 7: 5, 8: 4, 9: 5}
 
 ## Dummy Test Account Credentials
 
-Seeded automatically on first backend startup (with quick-login buttons on the login screen):
+Seeded automatically on startup (with quick-login buttons on the login screen):
 
 | Role | Email | Password | Permissions |
 | --- | --- | --- | --- |
@@ -173,10 +180,10 @@ Seeded automatically on first backend startup (with quick-login buttons on the l
 ## Assumptions & Known Limitations
 
 ### Assumptions
-- **Single-Instance Backend Process:** `sid_to_user_id` and `active_user_sids` live in process memory (`-w 1` with threads). Scaling horizontally across multiple instances would require Redis (`python-socketio` Redis manager + Redis session store).
-- **Authoritative Server Clock:** Notification triggers (`due_date < 24h`) and `ActivityLog` timestamps rely on server UTC time.
+- **Single-Instance Node Server:** `activeUserSockets` lives in process memory. Horizontal scaling across multiple Node instances would require `@socket.io/redis-adapter` plus a shared session store.
+- **Authoritative Server Clock:** Notification triggers (`dueDate < 24h`) and `ActivityLog` timestamps rely on server UTC time.
 
 ### Known Limitations
-- **Floating-Point Midpoint Precision:** Repeatedly inserting cards between the exact same two adjacent cards (~50+ consecutive halvings) eventually hits float64 precision limits; a periodic server rebalance job would reset list positions back to `1024 * index`.
-- **Offline Card Creation/Deletion:** The `localStorage` offline queue buffers `card_update` edits and moves on existing cards; creating brand-new cards while offline requires server ID assignment and is disabled when offline.
-- **Ephemeral SQLite on Free Hosting:** Free-tier container filesystems reset across redeploys; production deployments should set `DATABASE_URL` to managed PostgreSQL.
+- **Floating-Point Midpoint Precision:** Repeatedly inserting cards between the exact same two adjacent cards (~50+ consecutive halvings) eventually hits IEEE-754 precision limits; a periodic rebalance job would reset list positions back to `1024 * index`.
+- **Offline Card Creation/Deletion:** The `localStorage` offline queue buffers `card_update` edits and moves on existing cards; creating brand-new cards while offline requires server-assigned ObjectIds.
+- **Ephemeral Data Without `MONGODB_URI`:** Running locally with `mongodb-memory-server` resets data when the server restarts; set `MONGODB_URI` in `.env` (MongoDB Atlas or local `mongod`) for persistent storage across restarts.

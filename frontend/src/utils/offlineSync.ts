@@ -10,13 +10,13 @@ const STORAGE_KEY = "taskboard_offline_queue_v1";
 
 export interface OfflineCardUpdateAction {
   queueId: string;
-  cardId: number;
-  listId: number;
+  cardId: string;
+  listId: string;
   position: number;
   version: number;
   title?: string;
   description?: string | null;
-  assigneeId?: number | null;
+  assigneeId?: string | null;
   labels?: string[];
   dueDate?: string | null;
   createdAt: string;

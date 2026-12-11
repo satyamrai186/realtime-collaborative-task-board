@@ -3,7 +3,7 @@ import { API_BASE_URL } from "../socket";
 import type { WorkspaceMemberInfo, WorkspaceRole } from "../types/board";
 
 interface WorkspaceMembersModalProps {
-  workspaceId: number;
+  workspaceId: string;
   currentUserRole: WorkspaceRole;
   members: WorkspaceMemberInfo[];
   onClose: () => void;
@@ -74,7 +74,7 @@ export function WorkspaceMembersModal({
     void inviteMember(email, role);
   };
 
-  const handleRemove = async (targetUserId: number, targetEmail: string) => {
+  const handleRemove = async (targetUserId: string, targetEmail: string) => {
     setBusy(true);
     setError(null);
     const token = localStorage.getItem("auth_token") ?? "";

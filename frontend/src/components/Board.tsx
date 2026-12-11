@@ -35,12 +35,14 @@ const DEFAULT_FILTERS: BoardFilters = {
   dueFilter: "all",
 };
 
-function parsePrefixedId(rawId: string, prefix: string): number {
-  return Number(rawId.replace(prefix, ""));
+function parsePrefixedId(rawId: string, prefix: string): string {
+  return rawId.startsWith(prefix) ? rawId.slice(prefix.length) : rawId;
 }
 
 function sortCards(cards: Card[]): Card[] {
-  return [...cards].sort((a, b) => a.position - b.position || a.id - b.id);
+  return [...cards].sort(
+    (a, b) => a.position - b.position || a.id.localeCompare(b.id)
+  );
 }
 
 function calculateNewPosition(prevCard?: Card, nextCard?: Card): number {
@@ -94,7 +96,7 @@ function applyCardToBoard(
   };
 }
 
-function removeCardFromBoard(board: BoardType, cardId: number): BoardType {
+function removeCardFromBoard(board: BoardType, cardId: string): BoardType {
   return {
     ...board,
     lists: board.lists.map((list) => ({
@@ -116,7 +118,8 @@ function matchesCardFilters(card: Card, filters: BoardFilters): boolean {
     return false;
   }
   if (
-    typeof filters.assigneeId === "number" &&
+    filters.assigneeId !== "all" &&
+    filters.assigneeId !== "unassigned" &&
     card.assigneeId !== filters.assigneeId
   ) {
     return false;
@@ -149,10 +152,10 @@ function matchesCardFilters(card: Card, filters: BoardFilters): boolean {
 }
 
 interface BoardProps {
-  boardId: number;
+  boardId: string;
   userEmail: string;
   workspaces: WorkspaceSummary[];
-  onSelectBoard: (boardId: number) => void;
+  onSelectBoard: (boardId: string) => void;
   onAccessRevoked: (reason: string) => void;
   onSignOut: () => void;
 }
@@ -166,20 +169,20 @@ export function Board({
   onSignOut,
 }: BoardProps) {
   const [board, setBoard] = useState<BoardType | null>(null);
-  const [pendingCardIds, setPendingCardIds] = useState<Set<number>>(new Set());
+  const [pendingCardIds, setPendingCardIds] = useState<Set<string>>(new Set());
   const [conflictNotices, setConflictNotices] = useState<string[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [filters, setFilters] = useState<BoardFilters>(DEFAULT_FILTERS);
   const [isActivityOpen, setIsActivityOpen] = useState(false);
-  const [historyCardId, setHistoryCardId] = useState<number | null>(null);
-  const [selectedCardId, setSelectedCardId] = useState<number | null>(null);
+  const [historyCardId, setHistoryCardId] = useState<string | null>(null);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [isMembersOpen, setIsMembersOpen] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
   const [addingList, setAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState("");
 
-  const rollbackSnapshotsRef = useRef<Map<number, Card>>(new Map());
-  const inFlightActionsRef = useRef<Map<number, NewOfflineAction>>(new Map());
+  const rollbackSnapshotsRef = useRef<Map<string, Card>>(new Map());
+  const inFlightActionsRef = useRef<Map<string, NewOfflineAction>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((message: string) => {
@@ -216,7 +219,7 @@ export function Board({
       let hydrated: BoardType = {
         ...data,
         lists: [...data.lists]
-          .sort((a, b) => a.position - b.position || a.id - b.id)
+          .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
           .map((list) => ({ ...list, cards: sortCards(list.cards) })),
       };
 
@@ -276,7 +279,7 @@ export function Board({
       });
     };
 
-    const handleCardDeleted = (data: { boardId: number; cardId: number }) => {
+    const handleCardDeleted = (data: { boardId: string; cardId: string }) => {
       if (data.boardId !== boardId) return;
       setBoard((prev) =>
         prev ? removeCardFromBoard(prev, data.cardId) : prev
@@ -284,7 +287,7 @@ export function Board({
       setSelectedCardId((prev) => (prev === data.cardId ? null : prev));
     };
 
-    const handleListCreated = (data: { boardId: number; list: List }) => {
+    const handleListCreated = (data: { boardId: string; list: List }) => {
       if (data.boardId !== boardId) return;
       setBoard((prev) => {
         if (!prev) return prev;
@@ -292,7 +295,7 @@ export function Board({
         return {
           ...prev,
           lists: [...prev.lists, data.list].sort(
-            (a, b) => a.position - b.position || a.id - b.id
+            (a, b) => a.position - b.position || a.id.localeCompare(b.id)
           ),
         };
       });
@@ -567,7 +570,7 @@ export function Board({
     });
   };
 
-  const handleAddCard = async (listId: number, title: string) => {
+  const handleAddCard = async (listId: string, title: string) => {
     const token = localStorage.getItem("auth_token") ?? "";
     const resp = await fetch(`${API_BASE_URL}/api/lists/${listId}/cards`, {
       method: "POST",
@@ -593,7 +596,7 @@ export function Board({
     }
   };
 
-  const handleDeleteCard = async (cardId: number) => {
+  const handleDeleteCard = async (cardId: string) => {
     const token = localStorage.getItem("auth_token") ?? "";
     const resp = await fetch(`${API_BASE_URL}/api/cards/${cardId}`, {
       method: "DELETE",
@@ -711,7 +714,7 @@ export function Board({
             <select
               aria-label="Switch board"
               value={board.id}
-              onChange={(e) => onSelectBoard(Number(e.target.value))}
+              onChange={(e) => onSelectBoard(e.target.value)}
               className="rounded-md border border-white/25 bg-white/15 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-white/25 focus:outline-none [&>option]:text-slate-900"
             >
               {workspaces.flatMap((ws) =>

@@ -3,8 +3,8 @@ import { API_BASE_URL, socket } from "../socket";
 import type { ActivityLogEntry } from "../types/board";
 
 interface ActivitySidebarProps {
-  boardId: number;
-  selectedCardId: number | null;
+  boardId: string;
+  selectedCardId: string | null;
   onClearCardFilter: () => void;
   isOpen: boolean;
   onClose: () => void;
