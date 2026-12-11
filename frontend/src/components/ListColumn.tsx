@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Draggable, Droppable } from "@hello-pangea/dnd";
 import type { Card, List } from "../types/board";
 
@@ -13,29 +13,21 @@ interface ListColumnProps {
   onOpenHistory: (cardId: number) => void;
 }
 
-const LABEL_STYLES: Record<string, string> = {
-  urgent: "bg-red-50 text-red-700 border-red-200/80",
-  security: "bg-red-50 text-red-700 border-red-200/80",
-  backend: "bg-zinc-100 text-zinc-700 border-zinc-200",
-  infra: "bg-amber-50 text-amber-800 border-amber-200/80",
-  frontend: "bg-zinc-100 text-zinc-700 border-zinc-200",
-  feature: "bg-zinc-100 text-zinc-700 border-zinc-200",
-  realtime: "bg-emerald-50 text-emerald-700 border-emerald-200/80",
+const STRIP_COLORS: Record<string, string> = {
+  urgent: "bg-rose-500",
+  security: "bg-rose-500",
+  backend: "bg-indigo-500",
+  infra: "bg-amber-400",
+  frontend: "bg-sky-500",
+  feature: "bg-purple-500",
+  realtime: "bg-green-500",
 };
 
-function labelBadgeClass(label: string): string {
-  return (
-    LABEL_STYLES[label.trim().toLowerCase()] ??
-    "bg-zinc-100 text-zinc-700 border-zinc-200"
-  );
-}
-
-function columnDotClass(title: string): string {
-  const lower = title.toLowerCase();
-  if (lower.includes("done") || lower.includes("complete")) return "bg-emerald-500";
-  if (lower.includes("progress") || lower.includes("doing")) return "bg-amber-500";
-  if (lower.includes("to do") || lower.includes("todo")) return "bg-zinc-400";
-  return "bg-zinc-500";
+function getLabelStripColor(label: string, idx: number): string {
+  const mapped = STRIP_COLORS[label.trim().toLowerCase()];
+  if (mapped) return mapped;
+  const fallbacks = ["bg-green-500", "bg-sky-500", "bg-amber-400", "bg-purple-500"];
+  return fallbacks[idx % fallbacks.length];
 }
 
 function formatDueBadge(iso: string): { text: string; className: string } {
@@ -44,25 +36,19 @@ function formatDueBadge(iso: string): { text: string; className: string } {
 
   if (diffHours < 0) {
     return {
-      text: `Overdue · ${new Date(iso).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-      })}`,
-      className: "text-red-600 bg-red-50",
+      text: new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+      className: "bg-rose-100 text-rose-700",
     };
   }
   if (diffHours <= 24) {
     return {
-      text: "Due <24h",
-      className: "text-amber-700 bg-amber-50",
+      text: new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+      className: "bg-amber-100 text-amber-800",
     };
   }
   return {
-    text: new Date(iso).toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-    }),
-    className: "text-zinc-500 bg-zinc-100",
+    text: new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+    className: "bg-slate-100 text-slate-600",
   };
 }
 
@@ -79,6 +65,19 @@ export function ListColumn({
   const [adding, setAdding] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [menuOpen]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -96,17 +95,51 @@ export function ListColumn({
   };
 
   return (
-    <section className="flex max-h-[calc(100vh-12rem)] w-80 shrink-0 flex-col self-start rounded-lg border border-zinc-200 bg-white p-2.5">
-      <header className="mb-2 flex items-center justify-between px-1.5 py-1">
+    <section className="flex max-h-[calc(100vh-12rem)] w-72 shrink-0 flex-col self-start rounded-xl bg-[#f1f2f4] p-2.5 shadow-sm">
+      <header className="relative mb-2 flex items-center justify-between px-1.5 py-1">
         <div className="flex items-center gap-2">
-          <span
-            className={`h-2 w-2 rounded-full ${columnDotClass(list.title)}`}
-          />
-          <h2 className="text-sm font-semibold text-zinc-800">{list.title}</h2>
+          <h2 className="text-[15px] font-semibold text-slate-700">
+            {list.title}
+          </h2>
+          <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+            {list.cards.length}
+          </span>
         </div>
-        <span className="text-xs font-medium text-zinc-400">
-          {list.cards.length}
-        </span>
+
+        <div ref={menuRef} className="relative">
+          <button
+            type="button"
+            aria-label={`List actions for ${list.title}`}
+            onClick={() => setMenuOpen((prev) => !prev)}
+            className="rounded-md p-1 text-slate-500 transition hover:bg-slate-200 hover:text-slate-700"
+          >
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="5" cy="12" r="1.75" />
+              <circle cx="12" cy="12" r="1.75" />
+              <circle cx="19" cy="12" r="1.75" />
+            </svg>
+          </button>
+
+          {menuOpen && (
+            <div className="absolute right-0 z-20 mt-1 w-44 rounded-lg border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-lg">
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdding(true);
+                    setMenuOpen(false);
+                  }}
+                  className="block w-full px-3 py-1.5 text-left hover:bg-slate-100"
+                >
+                  + Add card to this list
+                </button>
+              )}
+              <div className="px-3 py-1.5 text-[11px] text-slate-400">
+                {list.cards.length} {list.cards.length === 1 ? "card" : "cards"}
+              </div>
+            </div>
+          )}
+        </div>
       </header>
 
       <Droppable
@@ -118,13 +151,13 @@ export function ListColumn({
           <div
             ref={provided.innerRef}
             {...provided.droppableProps}
-            className={`kanban-scroll flex min-h-[3rem] flex-1 flex-col gap-2 overflow-y-auto rounded-md p-0.5 transition-colors ${
-              snapshot.isDraggingOver ? "bg-zinc-100/90" : ""
+            className={`kanban-scroll flex min-h-[2.5rem] flex-1 flex-col gap-2 overflow-y-auto rounded-lg p-0.5 transition-colors ${
+              snapshot.isDraggingOver ? "bg-slate-200/75" : ""
             }`}
           >
             {list.cards.length === 0 && !snapshot.isDraggingOver && (
-              <div className="rounded-md border border-dashed border-zinc-200 px-3 py-4 text-center text-xs text-zinc-400">
-                No cards
+              <div className="rounded-lg border border-dashed border-slate-300/80 px-3 py-4 text-center text-xs text-slate-400">
+                Drop a card here
               </div>
             )}
 
@@ -134,7 +167,7 @@ export function ListColumn({
               const dueBadge = card.dueDate ? formatDueBadge(card.dueDate) : null;
               const initials = card.assigneeEmail
                 ? card.assigneeEmail[0].toUpperCase()
-                : null;
+                : "U";
 
               return (
                 <Draggable
@@ -148,101 +181,161 @@ export function ListColumn({
                       ref={dragProvided.innerRef}
                       {...dragProvided.draggableProps}
                       {...(isDragBlocked ? {} : dragProvided.dragHandleProps)}
-                      className={`group rounded-md border bg-white p-2.5 text-zinc-900 shadow-sm transition ${
+                      className={`group rounded-lg border bg-white p-2.5 text-slate-800 shadow-sm transition ${
                         isDragBlocked
                           ? "cursor-default"
                           : "cursor-grab active:cursor-grabbing"
                       } ${
                         dragSnapshot.isDragging
-                          ? "border-zinc-400 shadow-md ring-2 ring-zinc-900/10"
-                          : "border-zinc-200 hover:border-zinc-300"
-                      } ${isSyncing ? "opacity-70" : ""}`}
+                          ? "rotate-2 border-indigo-400 shadow-xl ring-2 ring-indigo-500/30"
+                          : "border-slate-200/80 hover:border-slate-300 hover:bg-gray-50"
+                      } ${isSyncing ? "opacity-75" : ""}`}
                     >
-                      {card.labels.length > 0 && (
-                        <div className="mb-1.5 flex flex-wrap gap-1">
-                          {card.labels.map((lbl) => (
+                      {/* Colored label strips */}
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
+                        <div className="flex flex-wrap gap-1.5">
+                          {card.labels.length > 0 ? (
+                            card.labels.map((lbl, idx) => (
+                              <span
+                                key={lbl}
+                                title={lbl}
+                                className={`h-2 w-8 rounded-full ${getLabelStripColor(
+                                  lbl,
+                                  idx
+                                )}`}
+                              />
+                            ))
+                          ) : (
                             <span
-                              key={lbl}
-                              className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${labelBadgeClass(
-                                lbl
-                              )}`}
-                            >
-                              {lbl}
-                            </span>
-                          ))}
+                              title="Task"
+                              className="h-2 w-8 rounded-full bg-green-500"
+                            />
+                          )}
                         </div>
-                      )}
-
-                      <div className="flex items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onSelectCard(card)}
-                          className="text-left text-[13px] font-medium leading-snug text-zinc-900 hover:text-zinc-600"
-                        >
-                          {card.title}
-                        </button>
                         <span
-                          title={`Sync version ${card.version}`}
-                          className="shrink-0 font-mono text-[10px] text-zinc-400"
+                          title={`Version ${card.version}`}
+                          className="font-mono text-[10px] text-slate-400"
                         >
                           v{card.version}
                         </span>
                       </div>
 
-                      {card.description && (
-                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-500">
-                          {card.description}
-                        </p>
-                      )}
+                      {/* Card Title */}
+                      <button
+                        type="button"
+                        onClick={() => onSelectCard(card)}
+                        className="w-full text-left text-sm font-medium leading-snug text-slate-800 hover:text-indigo-700"
+                      >
+                        {card.title}
+                      </button>
 
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {card.assigneeEmail && initials && (
-                            <span
-                              title={`Assigned to ${card.assigneeEmail}`}
-                              className="inline-flex items-center gap-1 text-zinc-600"
-                            >
-                              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-zinc-200 text-[10px] font-semibold text-zinc-700">
-                                {initials}
-                              </span>
-                              <span className="text-[11px]">
-                                {card.assigneeEmail.split("@")[0]}
-                              </span>
-                            </span>
-                          )}
-                          {dueBadge && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${dueBadge.className}`}
-                            >
-                              {dueBadge.text}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="ml-auto flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => onOpenHistory(card.id)}
-                            className="text-zinc-400 transition hover:text-zinc-800"
+                      {/* Card Footer Badges + Avatar */}
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-slate-500">
+                          {/* Due Date badge */}
+                          <span
+                            title={dueBadge ? `Due ${dueBadge.text}` : "No due date"}
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              dueBadge
+                                ? dueBadge.className
+                                : "text-slate-500"
+                            }`}
                           >
-                            History
-                          </button>
+                            <svg
+                              className="h-3.5 w-3.5"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth={2}
+                            >
+                              <circle cx="12" cy="12" r="10" />
+                              <polyline points="12 6 12 12 16 14" />
+                            </svg>
+                            {dueBadge && <span>{dueBadge.text}</span>}
+                          </span>
+
+                          {/* Comments / Description indicator */}
                           <button
                             type="button"
                             onClick={() => onSelectCard(card)}
-                            className="text-zinc-400 transition hover:text-zinc-800"
+                            title={card.description ? "Has description & comments" : "Comments"}
+                            className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-700"
                           >
-                            {isReadOnly ? "View" : "Edit"}
+                            <svg
+                              className="h-3.5 w-3.5"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth={2}
+                            >
+                              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                            </svg>
+                          </button>
+
+                          {/* Attachment placeholder icon */}
+                          <span title="Attachments" className="inline-flex items-center text-slate-500">
+                            <svg
+                              className="h-3.5 w-3.5"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth={2}
+                            >
+                              <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                            </svg>
+                          </span>
+
+                          {/* Checklist placeholder icon */}
+                          <span title="Checklist" className="inline-flex items-center text-slate-500">
+                            <svg
+                              className="h-3.5 w-3.5"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth={2}
+                            >
+                              <rect x="3" y="5" width="6" height="6" rx="1" />
+                              <path d="m3 17 2 2 4-4" />
+                              <path d="M13 6h8" />
+                              <path d="M13 12h8" />
+                              <path d="M13 18h8" />
+                            </svg>
+                          </span>
+
+                          {/* History button */}
+                          <button
+                            type="button"
+                            onClick={() => onOpenHistory(card.id)}
+                            title="Card history"
+                            className="text-[11px] font-medium text-slate-400 hover:text-slate-700"
+                          >
+                            History
                           </button>
                         </div>
+
+                        {/* Circular Avatar Placeholder (bottom right) */}
+                        <span
+                          title={
+                            card.assigneeEmail
+                              ? `Assigned to ${card.assigneeEmail}`
+                              : "Unassigned"
+                          }
+                          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                            card.assigneeEmail
+                              ? "bg-indigo-600 text-white"
+                              : "bg-slate-200 text-slate-600"
+                          }`}
+                        >
+                          {initials}
+                        </span>
                       </div>
 
                       {isQueuedOffline ? (
-                        <p className="mt-1.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                        <p className="mt-2 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
                           Saved offline (queued)
                         </p>
                       ) : isSyncing ? (
-                        <p className="mt-1.5 text-[10px] font-medium text-zinc-500">
+                        <p className="mt-2 text-[11px] font-medium text-indigo-600">
                           Syncing...
                         </p>
                       ) : null}
@@ -261,21 +354,21 @@ export function ListColumn({
         <div className="mt-2">
           {adding ? (
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2">
-              <input
-                type="text"
+              <textarea
+                rows={2}
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="Card title..."
+                placeholder="Enter a title for this card..."
                 autoFocus
-                className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 focus:border-zinc-900 focus:outline-none"
+                className="w-full resize-none rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-800 shadow-xs focus:border-indigo-500 focus:outline-none"
               />
               <div className="flex items-center gap-1.5">
                 <button
                   type="submit"
                   disabled={submitting || !newTitle.trim()}
-                  className="rounded-md bg-zinc-950 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+                  className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
-                  {submitting ? "Adding..." : "Add"}
+                  {submitting ? "Adding..." : "Add card"}
                 </button>
                 <button
                   type="button"
@@ -283,9 +376,9 @@ export function ListColumn({
                     setAdding(false);
                     setNewTitle("");
                   }}
-                  className="rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                  className="rounded-md px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-200 hover:text-slate-700"
                 >
-                  Cancel
+                  ✕
                 </button>
               </div>
             </form>
@@ -293,9 +386,9 @@ export function ListColumn({
             <button
               type="button"
               onClick={() => setAdding(true)}
-              className="w-full rounded-md px-2 py-1.5 text-left text-xs font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800"
+              className="w-full rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-slate-500 transition hover:bg-slate-200 hover:text-slate-700"
             >
-              + Add card
+              + Add a card
             </button>
           )}
         </div>

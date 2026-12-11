@@ -17,28 +17,28 @@ const STATUS_META: Record<
 > = {
   online: {
     label: "Online",
-    dotClass: "bg-emerald-500",
-    textClass: "text-zinc-600",
+    dotClass: "bg-emerald-400",
+    textClass: "text-white/90",
   },
   offline: {
     label: "Offline",
-    dotClass: "bg-rose-500",
-    textClass: "text-rose-600",
-    bannerClass: "border-rose-200 bg-rose-50 text-rose-800",
+    dotClass: "bg-rose-400",
+    textClass: "text-rose-200",
+    bannerClass: "border-rose-300/40 bg-rose-950/60 text-rose-100 backdrop-blur-sm",
     hint: "Changes are saved locally and will sync automatically when reconnected.",
   },
   reconnecting: {
     label: "Reconnecting",
-    dotClass: "bg-amber-500 animate-pulse",
-    textClass: "text-amber-700",
-    bannerClass: "border-amber-200 bg-amber-50 text-amber-900",
+    dotClass: "bg-amber-300 animate-pulse",
+    textClass: "text-amber-200",
+    bannerClass: "border-amber-300/40 bg-amber-950/60 text-amber-100 backdrop-blur-sm",
     hint: "Restoring real-time WebSocket connection...",
   },
   syncing: {
     label: "Syncing",
-    dotClass: "bg-zinc-900 animate-ping",
-    textClass: "text-zinc-800",
-    bannerClass: "border-zinc-200 bg-zinc-100 text-zinc-800",
+    dotClass: "bg-sky-300 animate-ping",
+    textClass: "text-sky-100",
+    bannerClass: "border-sky-300/40 bg-sky-950/60 text-sky-100 backdrop-blur-sm",
     hint: "Replaying offline changes sequentially to the server...",
   },
 };
@@ -51,12 +51,12 @@ export function ConnectionStatusPill({
 
   return (
     <div
-      className={`flex items-center gap-1.5 px-2 py-1 text-xs font-medium ${cfg.textClass}`}
+      className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${cfg.textClass}`}
     >
       <span className={`h-2 w-2 rounded-full ${cfg.dotClass}`} />
       <span>{cfg.label}</span>
       {queuedCount > 0 && (
-        <span className="ml-1 rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700">
+        <span className="ml-1 rounded bg-white/20 px-1.5 py-0.5 text-[11px] font-semibold text-white">
           {queuedCount} queued
         </span>
       )}
@@ -74,13 +74,13 @@ export function ConnectionBanner({
   return (
     <div
       role="status"
-      className={`mx-6 mt-3 flex flex-wrap items-center justify-between gap-4 rounded-md border px-3.5 py-2 text-xs ${cfg.bannerClass}`}
+      className={`mx-6 mt-3 flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-2 text-xs ${cfg.bannerClass}`}
     >
       <span>
         <strong className="font-semibold">{cfg.label}</strong> — {cfg.hint}
       </span>
       {queuedCount > 0 && (
-        <span className="shrink-0 rounded bg-white/80 px-2 py-0.5 text-[11px] font-medium text-zinc-800">
+        <span className="shrink-0 rounded bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-white">
           {queuedCount} pending {queuedCount === 1 ? "change" : "changes"}
         </span>
       )}

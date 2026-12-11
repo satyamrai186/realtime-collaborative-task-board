@@ -79,16 +79,14 @@ export function NotificationBell() {
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className={`relative flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
-          open
-            ? "bg-zinc-100 text-zinc-900"
-            : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+        className={`relative flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition ${
+          open ? "bg-white/25" : "hover:bg-white/20"
         }`}
         aria-label="Notifications"
         aria-expanded={open}
       >
         <svg
-          className="h-3.5 w-3.5 text-zinc-500"
+          className="h-4 w-4 text-white"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -101,16 +99,16 @@ export function NotificationBell() {
         </svg>
         <span>Alerts</span>
         {unreadCount > 0 && (
-          <span className="rounded-full bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+          <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
             {unreadCount}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 z-50 mt-2 w-80 rounded-lg border border-zinc-200 bg-white p-3.5 text-zinc-900 shadow-lg">
-          <div className="mb-2.5 flex items-center justify-between border-b border-zinc-100 pb-2">
-            <h3 className="text-xs font-semibold text-zinc-900">
+        <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-slate-200 bg-white p-3.5 text-slate-800 shadow-xl">
+          <div className="mb-2.5 flex items-center justify-between border-b border-slate-100 pb-2">
+            <h3 className="text-xs font-semibold text-slate-800">
               Notifications
             </h3>
             <div className="flex items-center gap-2.5">
@@ -118,7 +116,7 @@ export function NotificationBell() {
                 <button
                   type="button"
                   onClick={() => void markAllRead()}
-                  className="text-[11px] font-medium text-zinc-600 hover:text-zinc-900 hover:underline"
+                  className="text-[11px] font-medium text-indigo-600 hover:underline"
                 >
                   Mark all read
                 </button>
@@ -126,7 +124,7 @@ export function NotificationBell() {
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                className="rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                className="rounded px-1.5 py-0.5 text-xs text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 aria-label="Close notifications"
               >
                 ✕
@@ -136,8 +134,8 @@ export function NotificationBell() {
 
           {notifications.length === 0 ? (
             <div className="py-6 text-center">
-              <p className="text-xs font-medium text-zinc-700">All caught up</p>
-              <p className="mt-1 text-[11px] text-zinc-400">
+              <p className="text-xs font-medium text-slate-600">All caught up!</p>
+              <p className="mt-1 text-[11px] text-slate-400">
                 Mentions (@username), assignments, and &lt;24h due reminders appear here.
               </p>
             </div>
@@ -147,20 +145,20 @@ export function NotificationBell() {
                 <li
                   key={n.id}
                   onClick={() => void markAsRead(n.id)}
-                  className={`cursor-pointer rounded-md p-2.5 text-xs transition-colors ${
+                  className={`cursor-pointer rounded-lg p-2.5 text-xs transition-colors ${
                     n.isRead
-                      ? "bg-white text-zinc-400 hover:bg-zinc-50"
-                      : "border border-zinc-200 bg-zinc-50 text-zinc-900 hover:bg-zinc-100"
+                      ? "bg-slate-50 text-slate-400 hover:bg-slate-100"
+                      : "border border-indigo-200 bg-indigo-50/70 text-slate-800 hover:bg-indigo-50"
                   }`}
                 >
-                  <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                  <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-indigo-600">
                     <span>{n.type.replace("_", " ")}</span>
                     {!n.isRead && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-zinc-900" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" />
                     )}
                   </div>
                   <p className="leading-snug">{n.message}</p>
-                  <span className="mt-1.5 block text-[10px] text-zinc-400">
+                  <span className="mt-1.5 block text-[10px] text-slate-400">
                     {new Date(n.createdAt).toLocaleString()}
                   </span>
                 </li>

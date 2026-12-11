@@ -640,7 +640,7 @@ export function Board({
       });
       setNewListTitle("");
       setAddingList(false);
-      showToast(`Added column "${data.list.title}".`);
+      showToast(`Added list "${data.list.title}".`);
     }
   };
 
@@ -688,25 +688,22 @@ export function Board({
 
   if (!board) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F9F9F9] text-sm text-zinc-500">
+      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 text-sm font-medium text-white">
         Loading workspace board...
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F9F9F9] text-zinc-900">
-      <header className="relative z-30 flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 bg-white px-6 py-3">
-        <div className="flex flex-wrap items-center gap-4">
+    <div className="flex min-h-screen flex-col bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 text-white">
+      <header className="relative z-30 flex flex-wrap items-center justify-between gap-4 border-b border-white/15 bg-black/20 px-5 py-3 backdrop-blur-sm">
+        <div className="flex flex-wrap items-center gap-3.5">
           <div>
-            <h1 className="text-base font-semibold tracking-tight text-zinc-900">
+            <h1 className="text-lg font-bold tracking-tight text-white">
               {board.title}
             </h1>
-            <p className="text-xs text-zinc-500">
-              {userEmail} ·{" "}
-              <span className="font-medium text-zinc-700">
-                {board.currentUserRole}
-              </span>
+            <p className="text-[11px] text-white/80">
+              {userEmail} · <span className="font-semibold text-white">{board.currentUserRole}</span>
             </p>
           </div>
 
@@ -715,7 +712,7 @@ export function Board({
               aria-label="Switch board"
               value={board.id}
               onChange={(e) => onSelectBoard(Number(e.target.value))}
-              className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 focus:border-zinc-900 focus:outline-none"
+              className="rounded-md border border-white/25 bg-white/15 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-white/25 focus:outline-none [&>option]:text-slate-900"
             >
               {workspaces.flatMap((ws) =>
                 ws.boards.map((b) => (
@@ -730,8 +727,8 @@ export function Board({
 
         <div className="flex flex-wrap items-center gap-1.5">
           {isReadOnly && (
-            <span className="mr-1 rounded-md bg-zinc-100 px-2 py-1 text-xs font-medium text-zinc-500">
-              Read-only
+            <span className="rounded-md bg-white/20 px-2.5 py-1 text-xs font-medium text-white">
+              Viewer (Read-only)
             </span>
           )}
 
@@ -741,7 +738,7 @@ export function Board({
               onClick={handleUndoClick}
               disabled={isUndoing || connectionStatus !== "online"}
               title="Undo your last action (Ctrl+Z)"
-              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {isUndoing ? "Undoing..." : "Undo"}
             </button>
@@ -750,7 +747,7 @@ export function Board({
           <button
             type="button"
             onClick={() => setIsMembersOpen(true)}
-            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900"
+            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-white/20"
           >
             Members ({board.members.length})
           </button>
@@ -761,10 +758,8 @@ export function Board({
               setHistoryCardId(null);
               setIsActivityOpen((prev) => !prev);
             }}
-            className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
-              isActivityOpen
-                ? "bg-zinc-100 text-zinc-900"
-                : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+            className={`rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition ${
+              isActivityOpen ? "bg-white/25" : "hover:bg-white/20"
             }`}
           >
             Activity
@@ -772,7 +767,7 @@ export function Board({
 
           <NotificationBell />
 
-          <div className="mx-1 h-4 w-px bg-zinc-200" />
+          <div className="mx-1 h-4 w-px bg-white/25" />
 
           <ConnectionStatusPill
             status={connectionStatus}
@@ -782,7 +777,7 @@ export function Board({
           <button
             type="button"
             onClick={onSignOut}
-            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900"
+            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/20 hover:text-white"
           >
             Sign out
           </button>
@@ -806,7 +801,7 @@ export function Board({
         <div
           key={notice}
           role="alert"
-          className="mx-6 mt-3 flex items-center justify-between gap-4 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900"
+          className="mx-6 mt-3 flex items-center justify-between gap-4 rounded-lg border border-amber-300/50 bg-amber-950/60 px-4 py-2 text-xs text-amber-100 backdrop-blur-sm"
         >
           <span>{notice}</span>
           <button
@@ -816,7 +811,7 @@ export function Board({
                 prev.filter((item) => item !== notice)
               )
             }
-            className="rounded px-2 py-0.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+            className="rounded px-2 py-0.5 text-xs font-semibold text-amber-200 hover:bg-white/15"
           >
             Dismiss
           </button>
@@ -824,7 +819,7 @@ export function Board({
       ))}
 
       <div className="flex flex-1 overflow-hidden">
-        <main className="kanban-scroll flex flex-1 items-start gap-4 overflow-x-auto p-6">
+        <main className="kanban-scroll flex flex-1 items-start gap-4 overflow-x-auto p-5">
           <DragDropContext onDragEnd={onDragEnd}>
             {filteredLists.map((list) => (
               <ListColumn
@@ -849,21 +844,21 @@ export function Board({
               {addingList ? (
                 <form
                   onSubmit={(e) => void handleAddList(e)}
-                  className="rounded-lg border border-zinc-200 bg-white p-3"
+                  className="rounded-xl bg-[#f1f2f4] p-2.5 shadow-sm"
                 >
                   <input
                     type="text"
                     value={newListTitle}
                     onChange={(e) => setNewListTitle(e.target.value)}
-                    placeholder="Column title..."
+                    placeholder="Enter list title..."
                     autoFocus
-                    className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 focus:border-zinc-900 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none"
                   />
                   <div className="mt-2 flex items-center gap-1.5">
                     <button
                       type="submit"
                       disabled={!newListTitle.trim()}
-                      className="rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+                      className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                     >
                       Add list
                     </button>
@@ -873,9 +868,9 @@ export function Board({
                         setAddingList(false);
                         setNewListTitle("");
                       }}
-                      className="rounded-md px-2.5 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                      className="rounded-md px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-200 hover:text-slate-700"
                     >
-                      Cancel
+                      ✕
                     </button>
                   </div>
                 </form>
@@ -883,9 +878,9 @@ export function Board({
                 <button
                   type="button"
                   onClick={() => setAddingList(true)}
-                  className="w-full rounded-lg border border-dashed border-zinc-300 bg-white/60 px-3.5 py-2.5 text-left text-xs font-medium text-zinc-500 transition hover:border-zinc-400 hover:bg-white hover:text-zinc-800"
+                  className="w-full rounded-xl bg-white/25 px-4 py-3 text-left text-sm font-medium text-white backdrop-blur-xs transition hover:bg-white/35"
                 >
-                  + Add list
+                  + Add another list
                 </button>
               )}
             </div>
@@ -928,7 +923,7 @@ export function Board({
       {toast && (
         <div
           role="status"
-          className="fixed right-5 bottom-5 z-50 rounded-md border border-zinc-200 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-white shadow-lg"
+          className="fixed right-5 bottom-5 z-50 rounded-lg bg-slate-900/95 px-4 py-2.5 text-xs font-medium text-white shadow-xl"
         >
           {toast}
         </div>
