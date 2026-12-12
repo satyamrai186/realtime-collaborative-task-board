@@ -98,8 +98,16 @@ npm run dev
 ```
 Starts the Express + Socket.IO server on `http://127.0.0.1:5000` and automatically seeds demo accounts and a starter Kanban board.
 
-### AI Task Generator Setup
-Set **either** `GEMINI_API_KEY` (Google Gemini) **or** `OPENAI_API_KEY` (or `AI_API_KEY` + optional `AI_BASE_URL` / `AI_MODEL`) in `backend/.env`. Keys remain strictly server-side; if no AI key is configured, the API explicitly returns `503 AI_NOT_CONFIGURED` rather than generating fake tasks.
+### AI Task Generator & WebRTC TURN Setup
+- **AI Task Generator:** Set **either** `GEMINI_API_KEY` (Google Gemini) **or** `OPENAI_API_KEY` (or `AI_API_KEY` + optional `AI_BASE_URL` / `AI_MODEL`) in `backend/.env`. Keys remain strictly server-side; if no AI key is configured, the API explicitly returns `503 AI_NOT_CONFIGURED` rather than generating fake tasks.
+- **Voice & Video Meetings (WebRTC STUN/TURN):** Public Google STUN servers (`stun:stun.l.google.com:19302`) are enabled by default for peer-to-peer calls. For restrictive corporate firewalls/symmetric NATs, configure `TURN_URL`, `TURN_USERNAME`, and `TURN_CREDENTIAL` in `backend/.env` (see `backend/.env.example`).
+
+### Team Collaboration Features Included
+- **Live Team Chat:** Workspace `# general` group chat + authorized 1:1 direct messages, typing indicators, online/offline presence, unread badges, emojis, validated file uploads (up to 5 MB), message search, edit/delete own messages, and client-ID reconnection deduplication.
+- **Voice & Video Meetings:** Instant WebRTC peer-to-peer calls + screen sharing via Socket.IO signaling, protected invite links (`/?meeting=<code>`), mic/camera/screen controls, participant count & connection status.
+- **Activity Feed:** Permanent backend-trusted timeline tracking all 10 task/workspace actions with user, type, date, text search filters, real-time updates, and pagination.
+- **Team Leaderboard:** Server-calculated weekly/monthly/all-time productivity rankings with before-deadline bonuses, anti-cheat task-reopen recalculation, and 6 achievement badges.
+- **Task Reactions:** Real-time 7-emoji reactions (`👍 ❤️ 🔥 😂 👏 🚀 🎉`) with DB uniqueness constraint, who-reacted tooltips, rate limiting, and preference-aware notifications.
 
 ### 2. Frontend Terminal (`frontend/`)
 ```powershell
@@ -115,7 +123,7 @@ Open `http://localhost:5173` in your browser.
   - Root directory: `backend`
   - Build command: `npm install`
   - Start command: `npm start`
-  - Environment variables: `MONGODB_URI`, `JWT_SECRET` (32+ char secret), `ALLOWED_ORIGINS` (your Vercel URL), plus `GEMINI_API_KEY` or `OPENAI_API_KEY` (`AI_API_KEY`) for the AI Task Generator.
+  - Environment variables: `MONGODB_URI`, `JWT_SECRET` (32+ char secret), `ALLOWED_ORIGINS` (your Vercel URL), `GEMINI_API_KEY` / `OPENAI_API_KEY` (`AI_API_KEY`), and optional `TURN_URL` / `TURN_USERNAME` / `TURN_CREDENTIAL`.
 - **Frontend (Vercel):**
   - Root directory: `frontend`
   - Build command: `npm run build` (`dist/`)
@@ -125,8 +133,8 @@ Open `http://localhost:5173` in your browser.
 
 ## Automated Tests & 50-Client Load Test
 
-### Automated `vitest` Suite (17/17 Passing)
-Tests cover JWT handshake rejection, Viewer WebSocket tamper prevention, HTTP RBAC, immediate live socket disconnection on member revocation, `@mention` / assignment / `<24h` due-date notifications, simultaneous edits, simultaneous card moves, offline reconnect syncing, version-checked undo, and the AI Task Generator (RBAC, input validation, `AI_NOT_CONFIGURED` `503` handling, OpenAI/Gemini generation & per-task regeneration, upstream error handling, rate limiting, and `commit-tasks` persistence/ordering):
+### Automated `vitest` Suite (24/24 Passing)
+Tests cover JWT handshake rejection, Viewer WebSocket tamper prevention, HTTP RBAC, immediate live socket disconnection on member revocation, `@mention` / assignment / `<24h` due-date / preference-checked reaction notifications, simultaneous edits/moves, offline reconnect syncing, version-checked undo, the AI Task Generator, Live Team Chat (group + 1:1 DM auth, file validation, dedup, rate limiting), WebRTC meeting invite protection & signaling, all 11+ Activity Feed audit types, anti-cheat Leaderboard recalculation, and Task Reactions:
 
 ```powershell
 cd backend

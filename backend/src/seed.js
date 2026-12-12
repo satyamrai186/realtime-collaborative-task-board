@@ -1,15 +1,52 @@
 import bcrypt from "bcryptjs";
-import { Board, Card, List, User, Workspace, WorkspaceMember } from "./models.js";
+import {
+  ActivityLog,
+  Board,
+  Card,
+  List,
+  User,
+  Workspace,
+  WorkspaceMember,
+  deriveAvatarColor,
+  serializeCard,
+} from "./models.js";
+import {
+  ensureAchievementsSeeded,
+  ensureWorkspaceGroupConversation,
+  syncCardCompletionPoints,
+} from "./collaborationService.js";
 
 export async function seedDemoData() {
+  await ensureAchievementsSeeded();
+
   const existingCount = await User.countDocuments();
   if (existingCount > 0) return;
 
   const [owner, admin, member, viewer] = await User.create([
-    { email: "owner@taskboard.test", passwordHash: await bcrypt.hash("OwnerPass123!", 10) },
-    { email: "admin@taskboard.test", passwordHash: await bcrypt.hash("AdminPass123!", 10) },
-    { email: "member@taskboard.test", passwordHash: await bcrypt.hash("MemberPass123!", 10) },
-    { email: "viewer@taskboard.test", passwordHash: await bcrypt.hash("ViewerPass123!", 10) },
+    {
+      email: "owner@taskboard.test",
+      name: "Alex Rivera",
+      avatarColor: deriveAvatarColor("owner@taskboard.test"),
+      passwordHash: await bcrypt.hash("OwnerPass123!", 10),
+    },
+    {
+      email: "admin@taskboard.test",
+      name: "Priya Nair",
+      avatarColor: deriveAvatarColor("admin@taskboard.test"),
+      passwordHash: await bcrypt.hash("AdminPass123!", 10),
+    },
+    {
+      email: "member@taskboard.test",
+      name: "Sam Patel",
+      avatarColor: deriveAvatarColor("member@taskboard.test"),
+      passwordHash: await bcrypt.hash("MemberPass123!", 10),
+    },
+    {
+      email: "viewer@taskboard.test",
+      name: "Jordan Lee",
+      avatarColor: deriveAvatarColor("viewer@taskboard.test"),
+      passwordHash: await bcrypt.hash("ViewerPass123!", 10),
+    },
   ]);
 
   const ws = await Workspace.create({ name: "Engineering Workspace" });
@@ -20,6 +57,8 @@ export async function seedDemoData() {
     { userId: member._id, workspaceId: ws._id, role: "Member" },
     { userId: viewer._id, workspaceId: ws._id, role: "Viewer" },
   ]);
+
+  await ensureWorkspaceGroupConversation(ws._id, owner._id);
 
   const board = await Board.create({
     title: "Product Launch Roadmap",
@@ -33,7 +72,7 @@ export async function seedDemoData() {
   ]);
 
   const now = Date.now();
-  await Card.create([
+  const createdCards = await Card.create([
     {
       title: "Configure MongoDB Atlas URI",
       description: "Bind MONGODB_URI in Render environment variables for persistence.",
@@ -42,6 +81,7 @@ export async function seedDemoData() {
       version: 1,
       assigneeId: member._id,
       labels: ["Backend", "Infra"],
+      priority: "High",
       dueDate: new Date(now + 2 * 24 * 60 * 60 * 1000),
     },
     {
@@ -52,6 +92,7 @@ export async function seedDemoData() {
       version: 1,
       assigneeId: admin._id,
       labels: ["Security", "Urgent"],
+      priority: "High",
       dueDate: new Date(now + 12 * 60 * 60 * 1000),
     },
     {
@@ -62,6 +103,7 @@ export async function seedDemoData() {
       version: 1,
       assigneeId: owner._id,
       labels: ["Frontend"],
+      priority: "Medium",
       dueDate: new Date(now - 6 * 60 * 60 * 1000),
     },
     {
@@ -72,7 +114,32 @@ export async function seedDemoData() {
       version: 1,
       assigneeId: member._id,
       labels: ["Realtime"],
+      priority: "Low",
       dueDate: null,
+      isCompleted: true,
+      completedAt: new Date(now),
+      completedBy: member._id,
     },
   ]);
+
+  const doneCard = createdCards[3];
+  await syncCardCompletionPoints({
+    card: doneCard,
+    workspaceId: ws._id,
+    boardId: board._id,
+    actorUserId: member._id,
+    isCompleted: true,
+  });
+
+  await ActivityLog.create({
+    workspaceId: ws._id,
+    boardId: board._id,
+    cardId: doneCard._id,
+    userId: member._id,
+    actionType: "completed_card",
+    details: `Marked "${doneCard.title}" as completed`,
+    previousState: null,
+    newState: serializeCard(doneCard),
+    isUndone: true,
+  });
 }

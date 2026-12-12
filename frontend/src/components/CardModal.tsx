@@ -1,15 +1,23 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { API_BASE_URL } from "../socket";
+import { ReactionBar } from "./ReactionBar";
+import {
+  formatFileSize,
+  getAuthorizedFileUrl,
+  readFileAsBase64,
+} from "../utils/avatar";
 import type {
   Card,
   CardComment,
   TaskPriority,
+  TaskReactionGroup,
   WorkspaceMemberInfo,
 } from "../types/board";
 import type { NewOfflineAction } from "../utils/offlineSync";
 
 interface CardModalProps {
   card: Card;
+  currentUserId: string;
   members: WorkspaceMemberInfo[];
   isReadOnly: boolean;
   onClose: () => void;
@@ -27,9 +35,12 @@ interface CardModalProps {
         | "estimatedTime"
         | "requiredSkills"
         | "dependencies"
+        | "isCompleted"
       >
     >
   ) => void;
+  onCardSynced: (updated: Card) => void;
+  onReactionsChanged: (cardId: string, reactions: TaskReactionGroup[]) => void;
   onDelete: (cardId: string) => Promise<void>;
 }
 
@@ -54,10 +65,13 @@ function toDatetimeLocalValue(iso: string | null): string {
 
 export function CardModal({
   card,
+  currentUserId,
   members,
   isReadOnly,
   onClose,
   onSave,
+  onCardSynced,
+  onReactionsChanged,
   onDelete,
 }: CardModalProps) {
   const [title, setTitle] = useState(card.title);
@@ -77,6 +91,12 @@ export function CardModal({
   const [depsInput, setDepsInput] = useState<string>(
     (card.dependencies ?? []).join(", ")
   );
+  const [isCompleted, setIsCompleted] = useState<boolean>(
+    Boolean(card.isCompleted)
+  );
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -95,6 +115,7 @@ export function CardModal({
     setEstimatedTime(card.estimatedTime ?? "");
     setSkillsInput((card.requiredSkills ?? []).join(", "));
     setDepsInput((card.dependencies ?? []).join(", "));
+    setIsCompleted(Boolean(card.isCompleted));
     setConfirmDelete(false);
   }, [card]);
 
@@ -162,8 +183,67 @@ export function CardModal({
         .split(",")
         .map((d) => d.trim())
         .filter(Boolean),
+      isCompleted,
     });
     onClose();
+  };
+
+  const handleUploadAttachment = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || isReadOnly) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setAttachmentError("Attachment exceeds 5 MB limit.");
+      return;
+    }
+
+    setUploadingAttachment(true);
+    setAttachmentError(null);
+    const token = localStorage.getItem("auth_token") ?? "";
+    try {
+      const contentBase64 = await readFileAsBase64(file);
+      const resp = await fetch(
+        `${API_BASE_URL}/api/cards/${card.id}/attachments`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            fileName: file.name,
+            mimeType: file.type || "application/octet-stream",
+            contentBase64,
+          }),
+        }
+      );
+      const data = await resp.json();
+      if (!resp.ok) {
+        setAttachmentError(data.error ?? "Failed to upload attachment.");
+        return;
+      }
+      if (data.card) onCardSynced(data.card);
+    } catch {
+      setAttachmentError("Network error uploading attachment.");
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
+
+  const handleDeleteAttachment = async (fileId: string) => {
+    if (isReadOnly) return;
+    const token = localStorage.getItem("auth_token") ?? "";
+    const resp = await fetch(
+      `${API_BASE_URL}/api/cards/${card.id}/attachments/${fileId}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    const data = await resp.json();
+    if (resp.ok && data.card) {
+      onCardSynced(data.card);
+    }
   };
 
   const handleDelete = async () => {
@@ -229,8 +309,25 @@ export function CardModal({
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="rounded-md bg-slate-800 px-2.5 py-1 font-mono text-xs text-slate-300">
-              Card #{card.id} • v{card.version}
+              Card #{card.id.slice(-6)} • v{card.version}
             </span>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !isCompleted;
+                  setIsCompleted(next);
+                  onSave(card, { isCompleted: next });
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                  isCompleted
+                    ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {isCompleted ? "✓ Completed" : "○ Mark Complete"}
+              </button>
+            )}
             {isReadOnly && (
               <span className="rounded-md bg-slate-800 px-2 py-1 text-xs text-slate-400">
                 Read-Only
@@ -468,6 +565,85 @@ export function CardModal({
         </form>
 
         <hr className="my-5 border-slate-800" />
+
+        {/* Task Reactions */}
+        <section className="mb-5">
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+            Task Reactions
+          </h3>
+          <ReactionBar
+            cardId={card.id}
+            currentUserId={currentUserId}
+            reactions={card.reactions ?? []}
+            variant="dark"
+            onReactionsChanged={onReactionsChanged}
+          />
+        </section>
+
+        {/* Task File Attachments */}
+        <section className="mb-5">
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              Attachments ({card.attachments?.length ?? 0})
+            </h3>
+            {!isReadOnly && (
+              <>
+                <input
+                  ref={attachmentInputRef}
+                  type="file"
+                  onChange={(e) => void handleUploadAttachment(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingAttachment}
+                  onClick={() => attachmentInputRef.current?.click()}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  {uploadingAttachment ? "Uploading..." : "+ Upload File"}
+                </button>
+              </>
+            )}
+          </div>
+
+          {attachmentError && (
+            <p className="mb-2 text-xs text-rose-400">{attachmentError}</p>
+          )}
+
+          {(card.attachments?.length ?? 0) === 0 ? (
+            <p className="text-xs text-slate-500">No files attached yet.</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {(card.attachments ?? []).map((att) => (
+                <li
+                  key={att.fileId}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-800/60 px-3 py-2 text-xs"
+                >
+                  <a
+                    href={getAuthorizedFileUrl(att.fileId)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-w-0 flex-1 truncate font-medium text-sky-300 hover:underline"
+                  >
+                    📎 {att.fileName}{" "}
+                    <span className="text-[10px] text-slate-400">
+                      ({formatFileSize(att.size)})
+                    </span>
+                  </a>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteAttachment(att.fileId)}
+                      className="text-[11px] text-slate-400 hover:text-rose-400"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         <section>
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
