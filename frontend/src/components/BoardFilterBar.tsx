@@ -2,7 +2,11 @@ import type {
   BoardFilters,
   DueDateFilter,
   WorkspaceMemberInfo,
+  WorkspaceSummary,
 } from "../types/board";
+import { getDisplayName } from "../utils/avatar";
+
+export type TaskWorkspaceSubView = "kanban" | "table" | "calendar";
 
 interface BoardFilterBarProps {
   filters: BoardFilters;
@@ -10,9 +14,14 @@ interface BoardFilterBarProps {
   availableLabels: string[];
   totalCards: number;
   visibleCards: number;
+  hasActiveFilters: boolean;
+  workspaces?: WorkspaceSummary[];
+  currentBoardId?: string;
+  taskSubView?: TaskWorkspaceSubView;
+  onSelectBoard?: (boardId: string) => void;
+  onSelectTaskSubView?: (view: TaskWorkspaceSubView) => void;
   onChange: (next: BoardFilters) => void;
   onClear: () => void;
-  hasActiveFilters: boolean;
 }
 
 export function BoardFilterBar({
@@ -21,49 +30,99 @@ export function BoardFilterBar({
   availableLabels,
   totalCards,
   visibleCards,
+  hasActiveFilters,
+  workspaces = [],
+  currentBoardId = "",
+  taskSubView = "kanban",
+  onSelectBoard,
+  onSelectTaskSubView,
   onChange,
   onClear,
-  hasActiveFilters,
 }: BoardFilterBarProps) {
   return (
-    <section className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 bg-black/10 px-5 py-2.5 backdrop-blur-xs">
+    <section className="flex flex-wrap items-center justify-between gap-3 border-b border-white/55 bg-white/40 px-4 py-2.5 text-slate-700 backdrop-blur-md sm:px-6">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <svg
-            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-white/75"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
+        {onSelectTaskSubView && (
+          <div
+            role="tablist"
+            aria-label="Task view mode"
+            className="flex items-center rounded-xl border border-white/80 bg-white/70 p-0.5 text-xs font-medium shadow-xs"
           >
-            <circle cx="11" cy="11" r="8" />
-            <path d="m21 21-4.3-4.3" />
-          </svg>
-          <input
-            type="search"
-            value={filters.query}
-            onChange={(e) => onChange({ ...filters, query: e.target.value })}
-            placeholder="Search cards..."
-            className="w-60 rounded-md border border-white/25 bg-white/15 py-1.5 pr-3 pl-8 text-xs text-white placeholder-white/75 transition focus:border-white/50 focus:bg-white/25 focus:outline-none"
-          />
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={taskSubView === "kanban"}
+              onClick={() => onSelectTaskSubView("kanban")}
+              className={`rounded-lg px-2.5 py-1 transition ${
+                taskSubView === "kanban"
+                  ? "bg-gradient-to-r from-violet-600 to-fuchsia-600 font-semibold text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Kanban View
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={taskSubView === "table"}
+              onClick={() => onSelectTaskSubView("table")}
+              className={`rounded-lg px-2.5 py-1 transition ${
+                taskSubView === "table"
+                  ? "bg-gradient-to-r from-violet-600 to-fuchsia-600 font-semibold text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Table View
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={taskSubView === "calendar"}
+              onClick={() => onSelectTaskSubView("calendar")}
+              className={`rounded-lg px-2.5 py-1 transition ${
+                taskSubView === "calendar"
+                  ? "bg-gradient-to-r from-violet-600 to-fuchsia-600 font-semibold text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Calendar View
+            </button>
+          </div>
+        )}
+
+        {workspaces.length > 0 && onSelectBoard && (
+          <select
+            aria-label="Project filter"
+            value={currentBoardId}
+            onChange={(e) => onSelectBoard(e.target.value)}
+            className="rounded-xl border border-white/80 bg-white/75 px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-xs focus:border-violet-400 focus:outline-none"
+          >
+            {workspaces.flatMap((ws) =>
+              ws.boards.map((b) => (
+                <option key={b.id} value={b.id}>
+                  Project: {b.title} ({ws.role})
+                </option>
+              ))
+            )}
+          </select>
+        )}
 
         <select
           aria-label="Filter by assignee"
           value={filters.assigneeId}
-          onChange={(e) => {
+          onChange={(e) =>
             onChange({
               ...filters,
               assigneeId: e.target.value,
-            });
-          }}
-          className="rounded-md border border-white/25 bg-white/15 px-2.5 py-1.5 text-xs font-medium text-white focus:border-white/50 focus:outline-none [&>option]:text-slate-900"
+            })
+          }
+          className="rounded-xl border border-white/80 bg-white/75 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs focus:border-violet-400 focus:outline-none"
         >
           <option value="all">All Assignees</option>
           <option value="unassigned">Unassigned</option>
           {members.map((m) => (
             <option key={m.userId} value={m.userId}>
-              {m.email}
+              {getDisplayName(m.name, m.email)}
             </option>
           ))}
         </select>
@@ -72,7 +131,7 @@ export function BoardFilterBar({
           aria-label="Filter by label"
           value={filters.label}
           onChange={(e) => onChange({ ...filters, label: e.target.value })}
-          className="rounded-md border border-white/25 bg-white/15 px-2.5 py-1.5 text-xs font-medium text-white focus:border-white/50 focus:outline-none [&>option]:text-slate-900"
+          className="rounded-xl border border-white/80 bg-white/75 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs focus:border-violet-400 focus:outline-none"
         >
           <option value="all">All Labels</option>
           {availableLabels.map((lbl) => (
@@ -88,7 +147,7 @@ export function BoardFilterBar({
           onChange={(e) =>
             onChange({ ...filters, dueFilter: e.target.value as DueDateFilter })
           }
-          className="rounded-md border border-white/25 bg-white/15 px-2.5 py-1.5 text-xs font-medium text-white focus:border-white/50 focus:outline-none [&>option]:text-slate-900"
+          className="rounded-xl border border-white/80 bg-white/75 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs focus:border-violet-400 focus:outline-none"
         >
           <option value="all">All Due Dates</option>
           <option value="overdue">Overdue</option>
@@ -100,22 +159,22 @@ export function BoardFilterBar({
           <button
             type="button"
             onClick={onClear}
-            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-white/20"
+            className="rounded-xl bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
           >
             Clear filters
           </button>
         )}
       </div>
 
-      <div className="flex items-center gap-3 text-xs text-white/85">
+      <div className="flex items-center gap-3 text-xs text-slate-600">
         {hasActiveFilters && (
-          <span className="rounded bg-black/25 px-2 py-0.5 text-[11px] font-medium text-amber-200">
+          <span className="rounded-full bg-amber-100/90 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
             Reordering paused while filtering
           </span>
         )}
         <span>
-          <strong className="font-semibold text-white">{visibleCards}</strong>{" "}
-          of {totalCards} cards
+          <strong className="font-bold text-slate-900">{visibleCards}</strong> of{" "}
+          {totalCards} tasks
         </span>
       </div>
     </section>
