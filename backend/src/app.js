@@ -17,6 +17,7 @@ import {
   MeetingParticipant,
   Notification,
   TaskReaction,
+  TimeEntry,
   User,
   WORKSPACE_ROLES,
   Workspace,
@@ -40,20 +41,35 @@ import {
   validateRegeneratePayload,
 } from "./aiTaskGenerator.js";
 import {
+  deleteTaskAttachmentsForCard,
   ensureWorkspaceGroupConversation,
+  getAttachmentsForSingleCard,
+  getAttachmentsMapForCards,
   getReactionsForSingleCard,
   getReactionsMapForCards,
   isDoneListTitle,
   recalculateUserPointsAndBadges,
   syncCardCompletionPoints,
 } from "./collaborationService.js";
+import { registerAttachmentRoutes } from "./routes/attachmentRoutes.js";
 import {
   getActiveMeetingParticipantsDto,
   registerCollaborationRoutes,
 } from "./routes/collaborationRoutes.js";
+import { registerProductivityRoutes } from "./routes/productivityRoutes.js";
+import {
+  cancelRemindersForCompletedOrDeletedCard,
+  reassignPendingRemindersForCard,
+  rescheduleRemindersForCardDueDate,
+} from "./productivityService.js";
+import { createReminderScheduler } from "./reminderScheduler.js";
 import { registerCollaborationSocketHandlers } from "./socket/collaborationSockets.js";
 
-const DEFAULT_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
+const DEFAULT_ORIGINS = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/,
+];
 const MENTION_RE = /@([a-zA-Z0-9._-]+)/g;
 
 function getAllowedOrigins() {
@@ -155,6 +171,11 @@ export function createApp({
   chatRateLimitWindowMs = 30_000,
   reactionRateLimitMax = 30,
   reactionRateLimitWindowMs = 30_000,
+  uploadRateLimitMax = 20,
+  uploadRateLimitWindowMs = 60_000,
+  startReminderScheduler = false,
+  reminderPollIntervalMs = Number(process.env.REMINDER_POLL_INTERVAL_MS || 15000),
+  onReminderDeliveryHook = null,
 } = {}) {
   const allowedOrigins = getAllowedOrigins();
   const app = express();
@@ -170,6 +191,10 @@ export function createApp({
   const checkReactionRateLimit = createRateLimiter({
     maxRequests: reactionRateLimitMax,
     windowMs: reactionRateLimitWindowMs,
+  });
+  const checkUploadRateLimit = createRateLimiter({
+    maxRequests: uploadRateLimitMax,
+    windowMs: uploadRateLimitWindowMs,
   });
 
   const io = new SocketIOServer(httpServer, {
@@ -506,7 +531,7 @@ export function createApp({
       // Remove from active meetings in this workspace
       const wsMeetings = await Meeting.find({ workspaceId, status: "active" }).select("_id").lean();
       for (const m of wsMeetings) {
-        const resUpdate = await MeetingParticipant.updateOne(
+        const resUpdate = await MeetingParticipant.updateMany(
           { meetingId: m._id, userId: targetUserId, status: "joined" },
           { $set: { status: "left", leftAt: new Date() } }
         );
@@ -585,13 +610,22 @@ export function createApp({
       .sort({ position: 1, _id: 1 })
       .populate("assigneeId", "email name avatarColor");
 
-    const reactionsMap = await getReactionsMapForCards(cards.map((c) => c._id));
+    const [reactionsMap, attachmentsMap] = await Promise.all([
+      getReactionsMapForCards(cards.map((c) => c._id)),
+      getAttachmentsMapForCards(cards.map((c) => c._id)),
+    ]);
 
     const cardsByList = new Map();
     for (const c of cards) {
       const key = String(c.listId);
       if (!cardsByList.has(key)) cardsByList.set(key, []);
-      cardsByList.get(key).push(serializeCard(c, reactionsMap.get(String(c._id)) || []));
+      cardsByList.get(key).push(
+        serializeCard(
+          c,
+          reactionsMap.get(String(c._id)) || [],
+          attachmentsMap.get(String(c._id)) || []
+        )
+      );
     }
 
     res.json({
@@ -682,17 +716,80 @@ export function createApp({
 
     const lastCard = await Card.findOne({ listId: taskList._id }).sort({ position: -1 });
     const completedOnCreate = isDoneListTitle(taskList.title);
+
+    let parsedDue = null;
+    if (req.body?.dueDate) {
+      const d = new Date(req.body.dueDate);
+      if (!Number.isNaN(d.getTime())) parsedDue = d;
+    }
+
+    const rawPriority = req.body?.priority;
+    const validPriority =
+      rawPriority && ["High", "Medium", "Low"].includes(String(rawPriority))
+        ? String(rawPriority)
+        : null;
+
+    let validatedAssigneeId = null;
+    if (req.body?.assigneeId && mongoose.isValidObjectId(String(req.body.assigneeId))) {
+      const assigneeRole = await getWorkspaceRole(
+        req.body.assigneeId,
+        board.workspaceId
+      );
+      if (assigneeRole) {
+        validatedAssigneeId = req.body.assigneeId;
+      }
+    }
+
     const card = await Card.create({
       title,
       description: req.body?.description ?? null,
       listId: taskList._id,
       position: (lastCard?.position ?? 0) + 1024,
       version: 1,
+      assigneeId: validatedAssigneeId,
+      dueDate: parsedDue,
+      priority: validPriority,
+      estimatedTime: req.body?.estimatedTime ? String(req.body.estimatedTime).trim() : null,
       labels: Array.isArray(req.body?.labels) ? req.body.labels : [],
       isCompleted: completedOnCreate,
       completedAt: completedOnCreate ? new Date() : null,
       completedBy: completedOnCreate ? req.user._id : null,
     });
+    if (validatedAssigneeId) {
+      await card.populate("assigneeId", "email name avatarColor");
+    }
+
+    if (validatedAssigneeId && String(validatedAssigneeId) !== String(req.user._id)) {
+      const assigneeDoc = await User.findById(validatedAssigneeId)
+        .select("notificationPreferences")
+        .lean();
+      if (assigneeDoc?.notificationPreferences?.assignments !== false) {
+        await createAndEmitNotification(
+          validatedAssigneeId,
+          card._id,
+          "assignment",
+          `${req.user.email} assigned you to '${card.title}'.`
+        );
+      }
+    }
+    if (parsedDue && !completedOnCreate) {
+      const nowMs = Date.now();
+      const dueMs = parsedDue.getTime();
+      if (dueMs >= nowMs && dueMs <= nowMs + 24 * 60 * 60 * 1000) {
+        const targetUid = validatedAssigneeId || req.user._id;
+        const targetDoc = await User.findById(targetUid)
+          .select("notificationPreferences")
+          .lean();
+        if (targetDoc?.notificationPreferences?.dueSoon !== false) {
+          await createAndEmitNotification(
+            targetUid,
+            card._id,
+            "due_soon",
+            `Card '${card.title}' is due within 24 hours.`
+          );
+        }
+      }
+    }
 
     if (completedOnCreate) {
       await syncCardCompletionPoints({
@@ -752,7 +849,11 @@ export function createApp({
       return res.status(403).json({ error: "Forbidden: Viewers cannot delete cards" });
     }
 
-    const snapshot = serializeCard(card, await getReactionsForSingleCard(card._id));
+    const snapshot = serializeCard(
+      card,
+      await getReactionsForSingleCard(card._id),
+      await getAttachmentsForSingleCard(card._id)
+    );
     const syncRes = await syncCardCompletionPoints({
       card,
       workspaceId: board.workspaceId,
@@ -760,9 +861,30 @@ export function createApp({
       actorUserId: req.user._id,
       isCompleted: false,
     });
+    const activeEntriesOnCard = await TimeEntry.find({
+      taskId: card._id,
+      status: { $in: ["running", "paused"] },
+    });
+    const stopNow = new Date();
+    for (const te of activeEntriesOnCard) {
+      if (te.status === "running" && te.lastResumedAt) {
+        te.duration += Math.max(
+          0,
+          Math.floor((stopNow.getTime() - new Date(te.lastResumedAt).getTime()) / 1000)
+        );
+      }
+      te.lastResumedAt = null;
+      te.endTime = stopNow;
+      te.status = "stopped";
+      te.taskTitleSnapshot = card.title;
+      await te.save();
+    }
+
     await Promise.all([
       Card.deleteOne({ _id: card._id }),
       TaskReaction.deleteMany({ cardId: card._id }),
+      deleteTaskAttachmentsForCard(card._id),
+      cancelRemindersForCompletedOrDeletedCard(card._id),
     ]);
 
     const logEntry = await ActivityLog.create({
@@ -842,7 +964,11 @@ export function createApp({
     });
     await comment.populate("userId", "email name avatarColor");
 
-    const cardSnapshot = serializeCard(card, await getReactionsForSingleCard(card._id));
+    const [cardReactions, cardAttachments] = await Promise.all([
+      getReactionsForSingleCard(card._id),
+      getAttachmentsForSingleCard(card._id),
+    ]);
+    const cardSnapshot = serializeCard(card, cardReactions, cardAttachments);
     const logEntry = await ActivityLog.create({
       workspaceId: board.workspaceId,
       boardId: board._id,
@@ -957,9 +1083,12 @@ export function createApp({
   });
 
   app.get("/api/notifications", requireAuth, async (req, res) => {
-    const items = await Notification.find({ userId: req.user._id })
+    const items = await Notification.find({
+      userId: req.user._id,
+      isDismissed: { $ne: true },
+    })
       .sort({ createdAt: -1, _id: -1 })
-      .limit(20);
+      .limit(30);
     res.json({ notifications: items.map(serializeNotification) });
   });
 
@@ -972,6 +1101,22 @@ export function createApp({
     const notif = await Notification.findOneAndUpdate(
       { _id: notifId, userId: req.user._id },
       { $set: { isRead: true } },
+      { new: true }
+    );
+    if (!notif) return res.status(404).json({ error: "Not found" });
+
+    res.json(serializeNotification(notif));
+  });
+
+  app.patch("/api/notifications/:notifId/dismiss", requireAuth, async (req, res) => {
+    const { notifId } = req.params;
+    if (!mongoose.isValidObjectId(notifId)) {
+      return res.status(404).json({ error: "Not found" });
+    }
+
+    const notif = await Notification.findOneAndUpdate(
+      { _id: notifId, userId: req.user._id },
+      { $set: { isDismissed: true, isRead: true } },
       { new: true }
     );
     if (!notif) return res.status(404).json({ error: "Not found" });
@@ -1315,6 +1460,33 @@ export function createApp({
     checkReactionRateLimit,
   });
 
+  registerAttachmentRoutes({
+    app,
+    io,
+    decodeAccessToken,
+    getWorkspaceRole,
+    requireAuth,
+    checkUploadRateLimit,
+  });
+
+  const reminderScheduler = createReminderScheduler({
+    io,
+    intervalMs: reminderPollIntervalMs,
+    onDeliveryHook: onReminderDeliveryHook,
+  });
+  if (startReminderScheduler) {
+    reminderScheduler.start();
+  }
+
+  registerProductivityRoutes({
+    app,
+    io,
+    getWorkspaceRole,
+    requireAuth,
+    createAndEmitNotification,
+    reminderScheduler,
+  });
+
   // -------------------------------------------------------------------------
   // Socket.IO JWT Auth Middleware & Custom Sync Protocol
   // -------------------------------------------------------------------------
@@ -1638,8 +1810,11 @@ export function createApp({
       }
 
       try {
-        const cardReactions = await getReactionsForSingleCard(existingCard._id);
-        const prevSnapshot = serializeCard(existingCard, cardReactions);
+        const [cardReactions, cardAttachments] = await Promise.all([
+          getReactionsForSingleCard(existingCard._id),
+          getAttachmentsForSingleCard(existingCard._id),
+        ]);
+        const prevSnapshot = serializeCard(existingCard, cardReactions, cardAttachments);
 
         // Atomic optimistic-concurrency check in MongoDB
         const updatedCard = await Card.findOneAndUpdate(
@@ -1669,7 +1844,11 @@ export function createApp({
             expectedVersion: incomingVersion,
             currentVersion: latest.version,
             message: "Card was modified by another collaborator.",
-            latestCard: serializeCard(latest, await getReactionsForSingleCard(latest._id)),
+            latestCard: serializeCard(
+              latest,
+              await getReactionsForSingleCard(latest._id),
+              await getAttachmentsForSingleCard(latest._id)
+            ),
           });
           return;
         }
@@ -1688,7 +1867,7 @@ export function createApp({
           leaderboardChanged = syncRes.changed;
         }
 
-        const newSnapshot = serializeCard(updatedCard, cardReactions);
+        const newSnapshot = serializeCard(updatedCard, cardReactions, cardAttachments);
         const primaryActionType = classifyCardAction(prevSnapshot, updates);
         const primaryDetails = buildCardActionDetails(primaryActionType, prevSnapshot, newSnapshot);
 
@@ -1796,7 +1975,7 @@ export function createApp({
         if ("dueDate" in updates && updates.dueDate instanceof Date) {
           const nowMs = Date.now();
           const dueMs = updates.dueDate.getTime();
-          if (dueMs >= nowMs && dueMs <= nowMs + 24 * 60 * 60 * 1000) {
+          if (dueMs >= nowMs && dueMs <= nowMs + 24 * 60 * 60 * 1000 && !updatedCard.isCompleted) {
             const targetUid = newSnapshot.assigneeId || uid;
             const targetDoc = await User.findById(targetUid)
               .select("notificationPreferences")
@@ -1810,6 +1989,34 @@ export function createApp({
               );
             }
           }
+        }
+
+        if (updatedCard.isCompleted) {
+          await cancelRemindersForCompletedOrDeletedCard(updatedCard._id);
+          io.to(`workspace_${String(sourceBoard.workspaceId)}`).emit("reminders_updated", {
+            workspaceId: String(sourceBoard.workspaceId),
+            taskId: String(updatedCard._id),
+          });
+        } else {
+          if ("assigneeId" in updates && updatedCard.assigneeId) {
+            await reassignPendingRemindersForCard({
+              cardId: updatedCard._id,
+              newAssigneeId: updatedCard.assigneeId,
+            });
+          }
+          if ("dueDate" in updates) {
+            await rescheduleRemindersForCardDueDate({ card: updatedCard });
+            io.to(`workspace_${String(sourceBoard.workspaceId)}`).emit("reminders_updated", {
+              workspaceId: String(sourceBoard.workspaceId),
+              taskId: String(updatedCard._id),
+            });
+          }
+        }
+
+        if (completionChanged) {
+          io.to(`user_${String(currentUser._id)}`).emit("productivity_updated", {
+            scope: "goals",
+          });
         }
       } catch (err) {
         console.error(`[SocketIO] Failed to update card ${cardId}:`, err);
@@ -1869,20 +2076,23 @@ export function createApp({
 
       const expectedVersion = lastLog.newState.version;
       const prev = lastLog.previousState;
-      const cardReactions = await getReactionsForSingleCard(card._id);
+      const [cardReactions, cardAttachments] = await Promise.all([
+        getReactionsForSingleCard(card._id),
+        getAttachmentsForSingleCard(card._id),
+      ]);
 
       if (card.version !== expectedVersion) {
         socket.emit("undo_rejected", {
           reason: "version_conflict",
           cardId: String(card._id),
           message: "Cannot undo: item has been modified by someone else.",
-          latestCard: serializeCard(card, cardReactions),
+          latestCard: serializeCard(card, cardReactions, cardAttachments),
         });
         return;
       }
 
       try {
-        const currentSnapshot = serializeCard(card, cardReactions);
+        const currentSnapshot = serializeCard(card, cardReactions, cardAttachments);
         const restoredCompleted = Boolean(prev.isCompleted);
         const restoredCard = await Card.findOneAndUpdate(
           { _id: card._id, version: expectedVersion },
@@ -1918,7 +2128,7 @@ export function createApp({
             reason: "version_conflict",
             cardId: String(card._id),
             message: "Cannot undo: item has been modified by someone else.",
-            latestCard: latest ? serializeCard(latest, cardReactions) : null,
+            latestCard: latest ? serializeCard(latest, cardReactions, cardAttachments) : null,
           });
           return;
         }
@@ -1941,7 +2151,7 @@ export function createApp({
           }
         }
 
-        const restoredSnapshot = serializeCard(restoredCard, cardReactions);
+        const restoredSnapshot = serializeCard(restoredCard, cardReactions, cardAttachments);
         const undoAudit = await ActivityLog.create({
           workspaceId: board.workspaceId,
           boardId: board._id,
@@ -1978,5 +2188,5 @@ export function createApp({
     });
   });
 
-  return { app, httpServer, io, activeUserSockets };
+  return { app, httpServer, io, activeUserSockets, reminderScheduler };
 }

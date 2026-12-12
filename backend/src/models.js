@@ -51,6 +51,14 @@ const userSchema = new Schema(
       assignments: { type: Boolean, default: true },
       dueSoon: { type: Boolean, default: true },
     },
+    pomodoroSettings: {
+      workMinutes: { type: Number, default: 25, min: 1, max: 120 },
+      shortBreakMinutes: { type: Number, default: 5, min: 1, max: 60 },
+      longBreakMinutes: { type: Number, default: 15, min: 1, max: 90 },
+      autoSwitch: { type: Boolean, default: true },
+      muted: { type: Boolean, default: false },
+      workCyclesCompleted: { type: Number, default: 0, min: 0 },
+    },
   },
   { versionKey: false }
 );
@@ -102,6 +110,28 @@ const attachmentSubSchema = new Schema(
   },
   { _id: false }
 );
+
+const taskAttachmentSchema = new Schema(
+  {
+    taskId: { type: Schema.Types.ObjectId, ref: "Card", required: true, index: true },
+    workspaceId: { type: Schema.Types.ObjectId, ref: "Workspace", required: true, index: true },
+    boardId: { type: Schema.Types.ObjectId, ref: "Board", required: true, index: true },
+    uploadedBy: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    originalFileName: { type: String, required: true, trim: true },
+    storedFileName: { type: String, required: true, unique: true },
+    fileType: {
+      type: String,
+      enum: ["pdf", "image", "doc", "text", "excel", "powerpoint"],
+      required: true,
+    },
+    mimeType: { type: String, required: true },
+    fileSize: { type: Number, required: true },
+    storagePath: { type: String, required: true },
+  },
+  { versionKey: false, timestamps: true }
+);
+taskAttachmentSchema.index({ taskId: 1, createdAt: 1 });
+taskAttachmentSchema.index({ workspaceId: 1, createdAt: -1 });
 
 const cardSchema = new Schema(
   {
@@ -158,10 +188,13 @@ activityLogSchema.index({ boardId: 1, createdAt: -1 });
 const notificationSchema = new Schema(
   {
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    workspaceId: { type: Schema.Types.ObjectId, ref: "Workspace", default: null, index: true },
     cardId: { type: Schema.Types.ObjectId, ref: "Card", default: null },
+    reminderId: { type: Schema.Types.ObjectId, ref: "Reminder", default: null, index: true },
     type: { type: String, required: true },
     message: { type: String, required: true },
     isRead: { type: Boolean, default: false },
+    isDismissed: { type: Boolean, default: false, index: true },
     createdAt: { type: Date, default: () => new Date(), index: true },
   },
   { versionKey: false }
@@ -274,7 +307,11 @@ const meetingParticipantSchema = new Schema(
   },
   { versionKey: false }
 );
-meetingParticipantSchema.index({ meetingId: 1, userId: 1 }, { unique: true });
+meetingParticipantSchema.index(
+  { meetingId: 1, socketId: 1 },
+  { unique: true, partialFilterExpression: { socketId: { $type: "string" } } }
+);
+meetingParticipantSchema.index({ meetingId: 1, userId: 1 });
 
 const taskCompletionSchema = new Schema(
   {
@@ -351,6 +388,142 @@ const taskReactionSchema = new Schema(
 );
 taskReactionSchema.index({ cardId: 1, userId: 1, emoji: 1 }, { unique: true });
 
+export const REMINDER_TYPES = [
+  "before_24h",
+  "before_12h",
+  "before_1h",
+  "before_15m",
+  "custom",
+];
+
+const timeEntrySchema = new Schema(
+  {
+    taskId: { type: Schema.Types.ObjectId, ref: "Card", required: true, index: true },
+    taskTitleSnapshot: { type: String, trim: true, default: "" },
+    boardId: { type: Schema.Types.ObjectId, ref: "Board", required: true, index: true },
+    workspaceId: { type: Schema.Types.ObjectId, ref: "Workspace", required: true, index: true },
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    startTime: { type: Date, required: true, default: () => new Date() },
+    lastResumedAt: { type: Date, default: null },
+    endTime: { type: Date, default: null },
+    duration: { type: Number, required: true, default: 0, min: 0 }, // accumulated seconds
+    status: {
+      type: String,
+      enum: ["running", "paused", "stopped"],
+      required: true,
+      default: "running",
+      index: true,
+    },
+    createdAt: { type: Date, default: () => new Date(), index: true },
+  },
+  { versionKey: false }
+);
+timeEntrySchema.index(
+  { userId: 1 },
+  {
+    name: "uniq_active_time_entry_user",
+    unique: true,
+    partialFilterExpression: { status: { $in: ["running", "paused"] } },
+  }
+);
+timeEntrySchema.index({ workspaceId: 1, startTime: -1 });
+timeEntrySchema.index({ taskId: 1, startTime: -1 });
+timeEntrySchema.index({ userId: 1, startTime: -1 });
+
+const pomodoroSessionSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    workspaceId: { type: Schema.Types.ObjectId, ref: "Workspace", default: null, index: true },
+    taskId: { type: Schema.Types.ObjectId, ref: "Card", default: null, index: true },
+    taskTitleSnapshot: { type: String, trim: true, default: null },
+    sessionType: {
+      type: String,
+      enum: ["work", "short_break", "long_break"],
+      required: true,
+      default: "work",
+    },
+    plannedDuration: { type: Number, required: true, min: 1 }, // target seconds
+    duration: { type: Number, required: true, default: 0, min: 0 }, // elapsed/completed seconds
+    startedAt: { type: Date, required: true, default: () => new Date() },
+    pausedAt: { type: Date, default: null },
+    elapsedBeforePause: { type: Number, default: 0, min: 0 },
+    endsAt: { type: Date, default: null },
+    completedAt: { type: Date, default: null, index: true },
+    status: {
+      type: String,
+      enum: ["running", "paused", "completed", "cancelled"],
+      required: true,
+      default: "running",
+      index: true,
+    },
+  },
+  { versionKey: false }
+);
+pomodoroSessionSchema.index(
+  { userId: 1 },
+  {
+    name: "uniq_active_pomodoro_user",
+    unique: true,
+    partialFilterExpression: { status: { $in: ["running", "paused"] } },
+  }
+);
+pomodoroSessionSchema.index({ userId: 1, completedAt: -1 });
+pomodoroSessionSchema.index({ userId: 1, startedAt: -1 });
+
+const dailyGoalSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    date: { type: String, required: true, index: true }, // YYYY-MM-DD in user's local calendar date
+    taskTarget: { type: Number, required: true, default: 5, min: 1, max: 100 },
+    focusTimeTarget: { type: Number, required: true, default: 240, min: 10, max: 1440 }, // minutes
+    pomodoroTarget: { type: Number, required: true, default: 8, min: 1, max: 60 },
+    shareWithTeam: { type: Boolean, default: false },
+  },
+  { versionKey: false, timestamps: true }
+);
+dailyGoalSchema.index({ userId: 1, date: 1 }, { unique: true });
+
+const reminderSchema = new Schema(
+  {
+    taskId: { type: Schema.Types.ObjectId, ref: "Card", required: true, index: true },
+    boardId: { type: Schema.Types.ObjectId, ref: "Board", required: true, index: true },
+    workspaceId: { type: Schema.Types.ObjectId, ref: "Workspace", required: true, index: true },
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    reminderTime: { type: Date, required: true, index: true },
+    offsetMinutes: { type: Number, default: null },
+    notificationType: {
+      type: String,
+      enum: REMINDER_TYPES,
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: ["pending", "processing", "delivered", "cancelled", "failed"],
+      required: true,
+      default: "pending",
+      index: true,
+    },
+    attempts: { type: Number, default: 0 },
+    lastError: { type: String, default: null },
+    nextRetryAt: { type: Date, default: null, index: true },
+    deliveredAt: { type: Date, default: null },
+    createdAt: { type: Date, default: () => new Date() },
+  },
+  { versionKey: false }
+);
+reminderSchema.index({ status: 1, reminderTime: 1, nextRetryAt: 1 });
+reminderSchema.index({ workspaceId: 1, status: 1, reminderTime: 1 });
+reminderSchema.index(
+  { taskId: 1, userId: 1, notificationType: 1, reminderTime: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: { $in: ["pending", "processing", "delivered", "failed"] },
+    },
+  }
+);
+
 export const User = mongoose.models.User || mongoose.model("User", userSchema);
 export const Workspace = mongoose.models.Workspace || mongoose.model("Workspace", workspaceSchema);
 export const WorkspaceMember =
@@ -383,6 +556,57 @@ export const UserAchievement =
   mongoose.models.UserAchievement || mongoose.model("UserAchievement", userAchievementSchema);
 export const TaskReaction =
   mongoose.models.TaskReaction || mongoose.model("TaskReaction", taskReactionSchema);
+export const TaskAttachment =
+  mongoose.models.TaskAttachment || mongoose.model("TaskAttachment", taskAttachmentSchema);
+export const TimeEntry =
+  mongoose.models.TimeEntry || mongoose.model("TimeEntry", timeEntrySchema);
+export const PomodoroSession =
+  mongoose.models.PomodoroSession || mongoose.model("PomodoroSession", pomodoroSessionSchema);
+export const DailyGoal =
+  mongoose.models.DailyGoal || mongoose.model("DailyGoal", dailyGoalSchema);
+export const Reminder =
+  mongoose.models.Reminder || mongoose.model("Reminder", reminderSchema);
+
+export function serializeTaskAttachment(att) {
+  const populatedUser =
+    att.uploadedBy && typeof att.uploadedBy === "object" && "email" in att.uploadedBy
+      ? att.uploadedBy
+      : null;
+
+  const email = populatedUser ? populatedUser.email : "Unknown";
+  const fileType = att.fileType;
+  return {
+    id: String(att._id),
+    taskId: String(att.taskId),
+    workspaceId: String(att.workspaceId),
+    boardId: String(att.boardId),
+    uploadedBy: populatedUser ? String(populatedUser._id) : String(att.uploadedBy),
+    uploadedByEmail: email,
+    uploadedByName: populatedUser ? deriveDisplayName(populatedUser) : "User",
+    uploadedByAvatarColor: populatedUser
+      ? populatedUser.avatarColor || deriveAvatarColor(email)
+      : "#64748b",
+    originalFileName: att.originalFileName,
+    fileType,
+    mimeType: att.mimeType,
+    fileSize: att.fileSize,
+    previewSupported: fileType === "image" || fileType === "pdf" || fileType === "text",
+    createdAt: new Date(att.createdAt).toISOString(),
+    updatedAt: new Date(att.updatedAt || att.createdAt).toISOString(),
+  };
+}
+
+export function serializePomodoroSettings(user) {
+  const s = user?.pomodoroSettings || {};
+  return {
+    workMinutes: Number(s.workMinutes) > 0 ? Number(s.workMinutes) : 25,
+    shortBreakMinutes: Number(s.shortBreakMinutes) > 0 ? Number(s.shortBreakMinutes) : 5,
+    longBreakMinutes: Number(s.longBreakMinutes) > 0 ? Number(s.longBreakMinutes) : 15,
+    autoSwitch: s.autoSwitch !== false,
+    muted: Boolean(s.muted),
+    workCyclesCompleted: Number(s.workCyclesCompleted) || 0,
+  };
+}
 
 export function serializeUserProfile(user) {
   if (!user) return null;
@@ -398,10 +622,11 @@ export function serializeUserProfile(user) {
       assignments: user.notificationPreferences?.assignments !== false,
       dueSoon: user.notificationPreferences?.dueSoon !== false,
     },
+    pomodoroSettings: serializePomodoroSettings(user),
   };
 }
 
-export function serializeCard(card, reactions = []) {
+export function serializeCard(card, reactions = [], attachments = null) {
   const populatedAssignee =
     card.assigneeId && typeof card.assigneeId === "object" && "email" in card.assigneeId
       ? card.assigneeId
@@ -431,17 +656,7 @@ export function serializeCard(card, reactions = []) {
     isCompleted: Boolean(card.isCompleted),
     completedAt: card.completedAt ? new Date(card.completedAt).toISOString() : null,
     completedBy: card.completedBy ? String(card.completedBy) : null,
-    attachments: Array.isArray(card.attachments)
-      ? card.attachments.map((att) => ({
-          fileId: String(att.fileId),
-          fileName: att.fileName,
-          mimeType: att.mimeType,
-          size: att.size,
-          uploadedBy: String(att.uploadedBy),
-          uploadedByEmail: att.uploadedByEmail ?? null,
-          uploadedAt: att.uploadedAt ? new Date(att.uploadedAt).toISOString() : new Date().toISOString(),
-        }))
-      : [],
+    attachments: Array.isArray(attachments) ? attachments : [],
     reactions,
   };
 }
@@ -498,11 +713,166 @@ export function serializeNotification(notif) {
   return {
     id: String(notif._id),
     userId: String(notif.userId),
+    workspaceId: notif.workspaceId ? String(notif.workspaceId) : null,
     cardId: notif.cardId ? String(notif.cardId) : null,
+    reminderId: notif.reminderId ? String(notif.reminderId) : null,
     type: notif.type,
     message: notif.message,
     isRead: Boolean(notif.isRead),
+    isDismissed: Boolean(notif.isDismissed),
     createdAt: new Date(notif.createdAt).toISOString(),
+  };
+}
+
+export function computeLiveTimeEntryDuration(entry, nowMs = Date.now()) {
+  const base = Number(entry.duration) || 0;
+  if (entry.status === "running" && entry.lastResumedAt) {
+    const activeMs = Math.max(0, nowMs - new Date(entry.lastResumedAt).getTime());
+    return base + Math.floor(activeMs / 1000);
+  }
+  return base;
+}
+
+export function serializeTimeEntry(entry, nowMs = Date.now()) {
+  const populatedUser =
+    entry.userId && typeof entry.userId === "object" && "email" in entry.userId
+      ? entry.userId
+      : null;
+  const populatedTask =
+    entry.taskId && typeof entry.taskId === "object" && "title" in entry.taskId
+      ? entry.taskId
+      : null;
+
+  const email = populatedUser ? populatedUser.email : "";
+  const taskId = populatedTask ? String(populatedTask._id) : String(entry.taskId);
+  const taskTitle = populatedTask
+    ? populatedTask.title
+    : entry.taskTitleSnapshot || "Deleted Task";
+
+  return {
+    id: String(entry._id),
+    taskId,
+    taskTitle,
+    boardId: String(entry.boardId),
+    workspaceId: String(entry.workspaceId),
+    userId: populatedUser ? String(populatedUser._id) : String(entry.userId),
+    memberEmail: email,
+    memberName: populatedUser ? deriveDisplayName(populatedUser) : "User",
+    memberAvatarColor: populatedUser
+      ? populatedUser.avatarColor || deriveAvatarColor(email)
+      : "#64748b",
+    startTime: new Date(entry.startTime).toISOString(),
+    lastResumedAt: entry.lastResumedAt ? new Date(entry.lastResumedAt).toISOString() : null,
+    endTime: entry.endTime ? new Date(entry.endTime).toISOString() : null,
+    duration: computeLiveTimeEntryDuration(entry, nowMs),
+    accumulatedDuration: Number(entry.duration) || 0,
+    status: entry.status,
+    createdAt: new Date(entry.createdAt).toISOString(),
+  };
+}
+
+export function serializePomodoroSession(session, nowMs = Date.now()) {
+  const populatedTask =
+    session.taskId && typeof session.taskId === "object" && "title" in session.taskId
+      ? session.taskId
+      : null;
+
+  let remainingSeconds = 0;
+  if (session.status === "running" && session.endsAt) {
+    remainingSeconds = Math.max(
+      0,
+      Math.ceil((new Date(session.endsAt).getTime() - nowMs) / 1000)
+    );
+  } else if (session.status === "paused") {
+    remainingSeconds = Math.max(
+      0,
+      Number(session.plannedDuration) - (Number(session.elapsedBeforePause) || 0)
+    );
+  }
+
+  return {
+    id: String(session._id),
+    userId: String(session.userId),
+    workspaceId: session.workspaceId ? String(session.workspaceId) : null,
+    taskId: populatedTask
+      ? String(populatedTask._id)
+      : session.taskId
+        ? String(session.taskId)
+        : null,
+    taskTitle: populatedTask
+      ? populatedTask.title
+      : session.taskTitleSnapshot || null,
+    sessionType: session.sessionType,
+    plannedDuration: Number(session.plannedDuration),
+    duration: Number(session.duration) || 0,
+    remainingSeconds,
+    elapsedBeforePause: Number(session.elapsedBeforePause) || 0,
+    startedAt: new Date(session.startedAt).toISOString(),
+    pausedAt: session.pausedAt ? new Date(session.pausedAt).toISOString() : null,
+    endsAt: session.endsAt ? new Date(session.endsAt).toISOString() : null,
+    completedAt: session.completedAt ? new Date(session.completedAt).toISOString() : null,
+    status: session.status,
+  };
+}
+
+export function serializeDailyGoal(goal) {
+  const populatedUser =
+    goal.userId && typeof goal.userId === "object" && "email" in goal.userId
+      ? goal.userId
+      : null;
+  const email = populatedUser ? populatedUser.email : "";
+  return {
+    id: String(goal._id),
+    userId: populatedUser ? String(populatedUser._id) : String(goal.userId),
+    memberName: populatedUser ? deriveDisplayName(populatedUser) : undefined,
+    memberEmail: populatedUser ? email : undefined,
+    memberAvatarColor: populatedUser
+      ? populatedUser.avatarColor || deriveAvatarColor(email)
+      : undefined,
+    date: goal.date,
+    taskTarget: Number(goal.taskTarget) || 5,
+    focusTimeTarget: Number(goal.focusTimeTarget) || 240,
+    pomodoroTarget: Number(goal.pomodoroTarget) || 8,
+    shareWithTeam: Boolean(goal.shareWithTeam),
+    createdAt: new Date(goal.createdAt || Date.now()).toISOString(),
+    updatedAt: new Date(goal.updatedAt || Date.now()).toISOString(),
+  };
+}
+
+export function serializeReminder(rem) {
+  const populatedUser =
+    rem.userId && typeof rem.userId === "object" && "email" in rem.userId
+      ? rem.userId
+      : null;
+  const populatedTask =
+    rem.taskId && typeof rem.taskId === "object" && "title" in rem.taskId
+      ? rem.taskId
+      : null;
+  const email = populatedUser ? populatedUser.email : "";
+
+  return {
+    id: String(rem._id),
+    taskId: populatedTask ? String(populatedTask._id) : String(rem.taskId),
+    taskTitle: populatedTask ? populatedTask.title : undefined,
+    taskDueDate:
+      populatedTask && populatedTask.dueDate
+        ? new Date(populatedTask.dueDate).toISOString()
+        : undefined,
+    taskCompleted: populatedTask ? Boolean(populatedTask.isCompleted) : undefined,
+    boardId: String(rem.boardId),
+    workspaceId: String(rem.workspaceId),
+    userId: populatedUser ? String(populatedUser._id) : String(rem.userId),
+    recipientName: populatedUser ? deriveDisplayName(populatedUser) : undefined,
+    recipientEmail: populatedUser ? email : undefined,
+    createdBy: String(rem.createdBy),
+    reminderTime: new Date(rem.reminderTime).toISOString(),
+    offsetMinutes: rem.offsetMinutes ?? null,
+    notificationType: rem.notificationType,
+    status: rem.status,
+    attempts: Number(rem.attempts) || 0,
+    lastError: rem.lastError ?? null,
+    deliveredAt: rem.deliveredAt ? new Date(rem.deliveredAt).toISOString() : null,
+    createdAt: new Date(rem.createdAt || Date.now()).toISOString(),
   };
 }
 

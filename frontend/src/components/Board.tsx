@@ -10,7 +10,16 @@ import {
 } from "../utils/offlineSync";
 import { ActivitySidebar } from "./ActivitySidebar";
 import { AITaskGeneratorModal } from "./AITaskGeneratorModal";
-import { BoardFilterBar } from "./BoardFilterBar";
+import { BoardFilterBar, type TaskWorkspaceSubView } from "./BoardFilterBar";
+import {
+  IntegrationsModal,
+  PriorityLabelsModal,
+  ProjectsModal,
+  QuickAddTaskModal,
+  SettingsModal,
+  SupportModal,
+} from "./BoardModals";
+import { CalendarView } from "./CalendarView";
 import { CardModal } from "./CardModal";
 import { ChatDrawer } from "./ChatDrawer";
 import { ConnectionBanner, ConnectionStatusPill } from "./ConnectionBanner";
@@ -18,15 +27,34 @@ import { LeaderboardModal } from "./LeaderboardModal";
 import { ListColumn } from "./ListColumn";
 import { MeetingModal } from "./MeetingModal";
 import { NotificationBell } from "./NotificationBell";
+import { ProductivityHub } from "./ProductivityHub";
+import { SidebarNav, type SidebarNavKey } from "./SidebarNav";
+import { TableView } from "./TableView";
 import { WorkspaceMembersModal } from "./WorkspaceMembersModal";
+import { getAvatarColor, getDisplayName, getInitials } from "../utils/avatar";
+import {
+  completePomodoroSession,
+  computeLiveEntrySeconds,
+  computePomodoroRemainingSeconds,
+  fetchProductivityDashboard,
+  formatDurationHMS,
+  formatDurationHuman,
+  formatDurationMMSS,
+  playPomodoroChime,
+  startPomodoroSession,
+} from "../utils/productivityApi";
 import type {
   Board as BoardType,
   BoardFilters,
   BoardSyncEvent,
   Card,
+  CardAttachment,
   CardUpdateRejectedEvent,
   List,
+  PomodoroSessionDTO,
+  ProductivityDashboardResponse,
   TaskReactionGroup,
+  TimeEntryDTO,
   UnauthorizedActionEvent,
   WorkspaceSummary,
 } from "../types/board";
@@ -198,6 +226,27 @@ export function Board({
   const [isUndoing, setIsUndoing] = useState(false);
   const [addingList, setAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState("");
+  const [activeView, setActiveView] = useState<
+    "board" | "table" | "calendar" | "productivity"
+  >("board");
+  const [productivityTab, setProductivityTab] = useState<"overview" | "pomodoro" | "time">("overview");
+  const [activeTimer, setActiveTimer] = useState<TimeEntryDTO | null>(null);
+  const [timerOffsetMs, setTimerOffsetMs] = useState(0);
+  const [activePomodoro, setActivePomodoro] = useState<PomodoroSessionDTO | null>(null);
+  const [pomodoroOffsetMs, setPomodoroOffsetMs] = useState(0);
+  const [dashSummary, setDashSummary] = useState<ProductivityDashboardResponse | null>(null);
+  const [headerTick, setHeaderTick] = useState(() => Date.now());
+  const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [isProjectsOpen, setIsProjectsOpen] = useState(false);
+  const [isIntegrationsOpen, setIsIntegrationsOpen] = useState(false);
+  const [isPriorityLabelsOpen, setIsPriorityLabelsOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isSupportOpen, setIsSupportOpen] = useState(false);
+  const [commentCounts, setCommentCounts] = useState<Record<string, number>>({});
+  const globalPomodoroCompletingRef = useRef<string | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
 
   const rollbackSnapshotsRef = useRef<Map<string, Card>>(new Map());
   const inFlightActionsRef = useRef<Map<string, NewOfflineAction>>(new Map());
@@ -282,7 +331,135 @@ export function Board({
 
   useEffect(() => {
     void loadBoard();
+    const handleReconnect = () => {
+      void loadBoard();
+    };
+    socket.on("connect", handleReconnect);
+    return () => {
+      socket.off("connect", handleReconnect);
+    };
   }, [loadBoard]);
+
+  const refreshProductivitySummary = useCallback(async () => {
+    try {
+      const summary = await fetchProductivityDashboard(boardId);
+      const offset = new Date(summary.serverNow).getTime() - Date.now();
+      setDashSummary(summary);
+      setActiveTimer(summary.activeTimer);
+      setTimerOffsetMs(offset);
+      setActivePomodoro(summary.pomodoroStats.activeSession);
+      setPomodoroOffsetMs(offset);
+    } catch {
+      // Ignore transient dashboard summary fetch errors
+    }
+  }, [boardId]);
+
+  useEffect(() => {
+    void refreshProductivitySummary();
+  }, [refreshProductivitySummary]);
+
+  useEffect(() => {
+    const syncSummary = () => void refreshProductivitySummary();
+    const handleReminderTriggered = (payload: {
+      notification?: { message?: string };
+    }) => {
+      if (payload?.notification?.message) {
+        showToast(`🔔 ${payload.notification.message}`);
+      }
+      void refreshProductivitySummary();
+    };
+    socket.on("time_entry_updated", syncSummary);
+    socket.on("pomodoro_updated", syncSummary);
+    socket.on("productivity_updated", syncSummary);
+    socket.on("reminders_updated", syncSummary);
+    socket.on("reminder_triggered", handleReminderTriggered);
+    const handleCommentActivity = (entry: {
+      actionType?: string;
+      cardId?: string | null;
+    }) => {
+      if (entry.actionType === "commented_card" && entry.cardId) {
+        const cid = entry.cardId;
+        setCommentCounts((prev) => ({
+          ...prev,
+          [cid]: (prev[cid] ?? 0) + 1,
+        }));
+      }
+    };
+    socket.on("activity_logged", handleCommentActivity);
+    return () => {
+      socket.off("time_entry_updated", syncSummary);
+      socket.off("pomodoro_updated", syncSummary);
+      socket.off("productivity_updated", syncSummary);
+      socket.off("reminders_updated", syncSummary);
+      socket.off("reminder_triggered", handleReminderTriggered);
+      socket.off("activity_logged", handleCommentActivity);
+    };
+  }, [refreshProductivitySummary, showToast]);
+
+  useEffect(() => {
+    if (
+      activeTimer?.status !== "running" &&
+      activePomodoro?.status !== "running"
+    ) {
+      return;
+    }
+    const id = window.setInterval(() => setHeaderTick(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [activePomodoro?.status, activeTimer?.status]);
+
+  void headerTick;
+
+  const headerPomodoroRemaining = activePomodoro
+    ? computePomodoroRemainingSeconds(activePomodoro, pomodoroOffsetMs)
+    : 0;
+
+  useEffect(() => {
+    if (
+      activeView === "productivity" &&
+      productivityTab === "pomodoro"
+    ) {
+      return;
+    }
+    if (
+      !activePomodoro ||
+      activePomodoro.status !== "running" ||
+      headerPomodoroRemaining > 0
+    ) {
+      return;
+    }
+    if (globalPomodoroCompletingRef.current === activePomodoro.id) return;
+    globalPomodoroCompletingRef.current = activePomodoro.id;
+
+    completePomodoroSession(activePomodoro.id)
+      .then(async (res) => {
+        if (!res.settings.muted) playPomodoroChime();
+        if (res.settings.autoSwitch) {
+          await startPomodoroSession({
+            sessionType: res.nextSessionType,
+            taskId: res.completedSession.taskId || null,
+            workspaceId: board?.workspaceId || null,
+          });
+          showToast(
+            `🍅 Pomodoro complete! Switched to ${res.nextSessionType.replace("_", " ")}.`
+          );
+        } else {
+          showToast("🍅 Pomodoro session complete!");
+        }
+        await refreshProductivitySummary();
+      })
+      .catch(() => {})
+      .finally(() => {
+        globalPomodoroCompletingRef.current = null;
+      });
+  }, [
+    activePomodoro,
+    activeView,
+    board?.workspaceId,
+    headerPomodoroRemaining,
+    productivityTab,
+    refreshProductivitySummary,
+    showToast,
+  ]);
 
   useEffect(() => {
     const handleBoardSync = (data: BoardSyncEvent) => {
@@ -340,6 +517,83 @@ export function Board({
           })),
         };
       });
+    };
+
+    const handleAttachmentUploaded = (data: {
+      boardId: string;
+      cardId: string;
+      attachments?: CardAttachment[];
+      addedAttachments?: CardAttachment[];
+      uploadedBy?: string;
+      uploadedByName?: string;
+    }) => {
+      if (data.boardId !== boardId) return;
+      setBoard((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          lists: prev.lists.map((lst) => ({
+            ...lst,
+            cards: lst.cards.map((c) => {
+              if (c.id !== data.cardId) return c;
+              const incoming = data.attachments ?? data.addedAttachments ?? [];
+              const seen = new Set<string>();
+              const deduped: CardAttachment[] = [];
+              for (const item of incoming) {
+                if (!seen.has(item.id)) {
+                  seen.add(item.id);
+                  deduped.push(item);
+                }
+              }
+              return { ...c, attachments: deduped };
+            }),
+          })),
+        };
+      });
+
+      if (data.uploadedBy && data.uploadedBy !== userId) {
+        const count = data.addedAttachments?.length ?? 1;
+        const firstFile = data.addedAttachments?.[0]?.originalFileName;
+        showToast(
+          count === 1 && firstFile
+            ? `${data.uploadedByName || "Teammate"} uploaded "${firstFile}"`
+            : `${data.uploadedByName || "Teammate"} uploaded ${count} files`
+        );
+      }
+    };
+
+    const handleAttachmentDeleted = (data: {
+      boardId: string;
+      cardId: string;
+      attachmentId: string;
+      originalFileName?: string;
+      deletedBy?: string;
+      deletedByName?: string;
+      attachments?: CardAttachment[];
+    }) => {
+      if (data.boardId !== boardId) return;
+      setBoard((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          lists: prev.lists.map((lst) => ({
+            ...lst,
+            cards: lst.cards.map((c) => {
+              if (c.id !== data.cardId) return c;
+              const nextAttachments = Array.isArray(data.attachments)
+                ? data.attachments
+                : (c.attachments ?? []).filter((a) => a.id !== data.attachmentId);
+              return { ...c, attachments: nextAttachments };
+            }),
+          })),
+        };
+      });
+
+      if (data.deletedBy && data.deletedBy !== userId && data.originalFileName) {
+        showToast(
+          `${data.deletedByName || "Teammate"} deleted "${data.originalFileName}"`
+        );
+      }
     };
 
     const handleCardRejected = (data: CardUpdateRejectedEvent) => {
@@ -451,6 +705,8 @@ export function Board({
     socket.on("card_deleted", handleCardDeleted);
     socket.on("list_created", handleListCreated);
     socket.on("card_reactions_updated", handleReactionsUpdated);
+    socket.on("attachment_uploaded", handleAttachmentUploaded);
+    socket.on("attachment_deleted", handleAttachmentDeleted);
     socket.on("card_update_rejected", handleCardRejected);
     socket.on("unauthorized_action", handleUnauthorized);
     socket.on("workspace_access_revoked", handleAccessRevoked);
@@ -464,6 +720,8 @@ export function Board({
       socket.off("card_deleted", handleCardDeleted);
       socket.off("list_created", handleListCreated);
       socket.off("card_reactions_updated", handleReactionsUpdated);
+      socket.off("attachment_uploaded", handleAttachmentUploaded);
+      socket.off("attachment_deleted", handleAttachmentDeleted);
       socket.off("card_update_rejected", handleCardRejected);
       socket.off("unauthorized_action", handleUnauthorized);
       socket.off("workspace_access_revoked", handleAccessRevoked);
@@ -472,7 +730,7 @@ export function Board({
       socket.off("disconnect", rescueInFlightOnDisconnect);
       window.removeEventListener("offline", rescueInFlightOnDisconnect);
     };
-  }, [boardId, onAccessRevoked, refreshQueueCount, showToast]);
+  }, [boardId, onAccessRevoked, refreshQueueCount, showToast, userId]);
 
   const isReadOnly = board?.currentUserRole === "Viewer";
 
@@ -771,280 +1029,655 @@ export function Board({
   );
 
   useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        profileMenuRef.current &&
+        !profileMenuRef.current.contains(e.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [profileMenuOpen]);
+
+  useEffect(() => {
     if (initialMeetingInviteCode) {
       setIsMeetingOpen(true);
     }
   }, [initialMeetingInviteCode]);
 
+  const activeSidebarKey: SidebarNavKey = isSettingsOpen
+    ? "settings"
+    : isSupportOpen
+      ? "support"
+      : isPriorityLabelsOpen
+        ? "priority_labels"
+        : isIntegrationsOpen
+          ? "integrations"
+          : isProjectsOpen
+            ? "projects"
+            : isChatOpen
+              ? "messages"
+              : activeView === "calendar"
+                ? "calendar"
+                : activeView === "productivity"
+                  ? "dashboard"
+                  : "tasks";
+
+  const handleSelectSidebarNav = (key: SidebarNavKey) => {
+    switch (key) {
+      case "dashboard":
+        setProductivityTab("overview");
+        setActiveView("productivity");
+        break;
+      case "projects":
+        setIsProjectsOpen(true);
+        break;
+      case "tasks":
+        if (activeView !== "table") setActiveView("board");
+        break;
+      case "messages":
+        setIsChatOpen(true);
+        break;
+      case "calendar":
+        setActiveView("calendar");
+        break;
+      case "integrations":
+        setIsIntegrationsOpen(true);
+        break;
+      case "priority_labels":
+        setIsPriorityLabelsOpen(true);
+        break;
+      case "support":
+        setIsSupportOpen(true);
+        break;
+      case "settings":
+        setIsSettingsOpen(true);
+        break;
+    }
+  };
+
   if (!board) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 text-sm font-medium text-white">
+      <div className="pastel-mesh-canvas flex min-h-screen items-center justify-center text-sm font-semibold text-slate-600">
         Loading workspace board...
       </div>
     );
   }
 
+  const displayName = getDisplayName(userName, userEmail);
+  const avatarInitials = getInitials(userName, userEmail);
+  const avatarBg = getAvatarColor(null, userEmail);
+  const topHeading =
+    activeView === "productivity"
+      ? "Dashboard"
+      : activeView === "calendar"
+        ? "Calendar"
+        : "Tasks";
+  const currentTaskSubView: TaskWorkspaceSubView =
+    activeView === "table"
+      ? "table"
+      : activeView === "calendar"
+        ? "calendar"
+        : "kanban";
+
   return (
-    <div className="flex min-h-screen flex-col bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 text-white">
-      <header className="relative z-30 flex flex-wrap items-center justify-between gap-4 border-b border-white/15 bg-black/20 px-5 py-3 backdrop-blur-sm">
-        <div className="flex flex-wrap items-center gap-3.5">
-          <div>
-            <h1 className="text-lg font-bold tracking-tight text-white">
-              {board.title}
-            </h1>
-            <p className="text-[11px] text-white/80">
-              {userEmail} · <span className="font-semibold text-white">{board.currentUserRole}</span>
-            </p>
-          </div>
+    <div className="pastel-mesh-canvas min-h-screen p-2 sm:p-4 lg:p-5 text-slate-800">
+      <div className="mx-auto flex min-h-[calc(100vh-1rem)] max-w-[1600px] overflow-hidden rounded-[28px] border border-white/75 bg-white/55 shadow-[0_24px_70px_-15px_rgba(99,102,241,0.18)] backdrop-blur-2xl sm:min-h-[calc(100vh-2rem)] lg:min-h-[calc(100vh-2.5rem)]">
+        {/* Left Frosted Sidebar Navigation */}
+        <SidebarNav
+          activeNav={activeSidebarKey}
+          boardTitle={board.title}
+          currentUserRole={board.currentUserRole}
+          unreadChatCount={unreadChatCount}
+          isOpenMobile={sidebarMobileOpen}
+          onCloseMobile={() => setSidebarMobileOpen(false)}
+          onSelectNav={handleSelectSidebarNav}
+        />
 
-          {workspaces.length > 0 && (
-            <select
-              aria-label="Switch board"
-              value={board.id}
-              onChange={(e) => onSelectBoard(e.target.value)}
-              className="rounded-md border border-white/25 bg-white/15 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-white/25 focus:outline-none [&>option]:text-slate-900"
-            >
-              {workspaces.flatMap((ws) =>
-                ws.boards.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {ws.name} — {b.title} ({ws.role})
-                  </option>
-                ))
-              )}
-            </select>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {isReadOnly && (
-            <span className="rounded-md bg-white/20 px-2.5 py-1 text-xs font-medium text-white">
-              Viewer (Read-only)
-            </span>
-          )}
-
-          {!isReadOnly && (
-            <button
-              type="button"
-              onClick={() => setIsAIGeneratorOpen(true)}
-              className="flex items-center gap-1.5 rounded-md bg-white/20 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-white/30"
-            >
-              <svg
-                className="h-3.5 w-3.5 text-amber-200"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
+        {/* Main Frosted Content Workspace */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Top Navigation Bar */}
+          <header className="relative z-30 flex flex-wrap items-center justify-between gap-3 border-b border-white/60 bg-white/50 px-4 py-3 backdrop-blur-xl sm:px-6">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSidebarMobileOpen(true)}
+                className="rounded-xl border border-white/80 bg-white/75 p-2 text-slate-700 shadow-xs hover:bg-white lg:hidden"
+                aria-label="Open menu"
               >
-                <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
-              </svg>
-              <span>AI Task Generator</span>
-            </button>
-          )}
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                  <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              </button>
 
-          {!isReadOnly && (
-            <button
-              type="button"
-              onClick={handleUndoClick}
-              disabled={isUndoing || connectionStatus !== "online"}
-              title="Undo your last action (Ctrl+Z)"
-              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              {isUndoing ? "Undoing..." : "Undo"}
-            </button>
-          )}
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+                    {topHeading}
+                  </h1>
+                  <span className="hidden rounded-full bg-violet-100/80 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700 sm:inline-block">
+                    {board.title}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  {displayName} · <span className="font-semibold text-slate-700">{board.currentUserRole}</span>
+                </p>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setIsChatOpen(true)}
-            className={`relative flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition ${
-              isChatOpen ? "bg-white/25" : "hover:bg-white/20"
-            }`}
-          >
-            <span>💬 Team Chat</span>
-            {unreadChatCount > 0 && (
-              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
-                {unreadChatCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsMeetingOpen(true)}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold text-white transition ${
-              isMeetingOpen ? "bg-emerald-500/40" : "bg-emerald-500/25 hover:bg-emerald-500/40"
-            }`}
-          >
-            <span>📹 Start Meeting</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsLeaderboardOpen(true)}
-            className={`rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition ${
-              isLeaderboardOpen ? "bg-white/25" : "hover:bg-white/20"
-            }`}
-          >
-            🏆 Leaderboard
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsMembersOpen(true)}
-            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-white/20"
-          >
-            Members ({board.members.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setHistoryCardId(null);
-              setIsActivityOpen((prev) => !prev);
-            }}
-            className={`rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition ${
-              isActivityOpen ? "bg-white/25" : "hover:bg-white/20"
-            }`}
-          >
-            Activity
-          </button>
-
-          <NotificationBell />
-
-          <div className="mx-1 h-4 w-px bg-white/25" />
-
-          <ConnectionStatusPill
-            status={connectionStatus}
-            queuedCount={queuedCount}
-          />
-
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/20 hover:text-white"
-          >
-            Sign out
-          </button>
-        </div>
-      </header>
-
-      <BoardFilterBar
-        filters={filters}
-        members={board.members}
-        availableLabels={availableLabels}
-        totalCards={totalCards}
-        visibleCards={visibleCards}
-        onChange={setFilters}
-        onClear={() => setFilters(DEFAULT_FILTERS)}
-        hasActiveFilters={hasActiveFilters}
-      />
-
-      <ConnectionBanner status={connectionStatus} queuedCount={queuedCount} />
-
-      {conflictNotices.map((notice) => (
-        <div
-          key={notice}
-          role="alert"
-          className="mx-6 mt-3 flex items-center justify-between gap-4 rounded-lg border border-amber-300/50 bg-amber-950/60 px-4 py-2 text-xs text-amber-100 backdrop-blur-sm"
-        >
-          <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() =>
-              setConflictNotices((prev) =>
-                prev.filter((item) => item !== notice)
-              )
-            }
-            className="rounded px-2 py-0.5 text-xs font-semibold text-amber-200 hover:bg-white/15"
-          >
-            Dismiss
-          </button>
-        </div>
-      ))}
-
-      <div className="flex flex-1 overflow-hidden">
-        <main className="kanban-scroll flex flex-1 items-start gap-4 overflow-x-auto p-5">
-          <DragDropContext onDragEnd={onDragEnd}>
-            {filteredLists.map((list) => (
-              <ListColumn
-                key={list.id}
-                list={list}
-                currentUserId={userId}
-                isReadOnly={isReadOnly}
-                isDragBlocked={isReadOnly || hasActiveFilters}
-                pendingCardIds={pendingCardIds}
-                queuedCardIds={queuedCardIds}
-                onAddCard={handleAddCard}
-                onSelectCard={(card) => setSelectedCardId(card.id)}
-                onOpenHistory={(cardId) => {
-                  setHistoryCardId(cardId);
-                  setIsActivityOpen(true);
-                }}
-                onReactionsChanged={updateCardReactions}
-              />
-            ))}
-          </DragDropContext>
-
-          {!isReadOnly && (
-            <div className="w-72 shrink-0">
-              {addingList ? (
-                <form
-                  onSubmit={(e) => void handleAddList(e)}
-                  className="rounded-xl bg-[#f1f2f4] p-2.5 shadow-sm"
+            {/* Search + Quick Actions + Notifications + User Profile */}
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+              <div className="relative hidden md:block">
+                <svg
+                  className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
                 >
-                  <input
-                    type="text"
-                    value={newListTitle}
-                    onChange={(e) => setNewListTitle(e.target.value)}
-                    placeholder="Enter list title..."
-                    autoFocus
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none"
-                  />
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <button
-                      type="submit"
-                      disabled={!newListTitle.trim()}
-                      className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                    >
-                      Add list
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAddingList(false);
-                        setNewListTitle("");
-                      }}
-                      className="rounded-md px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-200 hover:text-slate-700"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </form>
-              ) : (
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  type="search"
+                  value={filters.query}
+                  onChange={(e) => {
+                    setFilters((prev) => ({ ...prev, query: e.target.value }));
+                    if (activeView === "productivity") setActiveView("board");
+                  }}
+                  placeholder="Search tasks..."
+                  className="h-9 w-52 rounded-xl border border-white/85 bg-white/80 pr-3 pl-8 text-xs text-slate-800 placeholder-slate-400 shadow-xs transition focus:w-64 focus:border-violet-400 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {activeTimer && (
                 <button
                   type="button"
-                  onClick={() => setAddingList(true)}
-                  className="w-full rounded-xl bg-white/25 px-4 py-3 text-left text-sm font-medium text-white backdrop-blur-xs transition hover:bg-white/35"
+                  onClick={() => setSelectedCardId(activeTimer.taskId)}
+                  title={`Active timer on ${activeTimer.taskTitle}`}
+                  className="flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50/90 px-2.5 py-1.5 font-mono text-[11px] font-bold text-emerald-700 shadow-xs hover:bg-emerald-100"
                 >
-                  + Add another list
+                  <span>⏱ {formatDurationHMS(computeLiveEntrySeconds(activeTimer, timerOffsetMs))}</span>
                 </button>
               )}
+
+              {activePomodoro && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductivityTab("pomodoro");
+                    setActiveView("productivity");
+                  }}
+                  title="Open Pomodoro Timer"
+                  className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/90 px-2.5 py-1.5 font-mono text-[11px] font-bold text-rose-700 shadow-xs hover:bg-rose-100"
+                >
+                  <span>🍅 {formatDurationMMSS(headerPomodoroRemaining)}</span>
+                </button>
+              )}
+
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={handleUndoClick}
+                  disabled={isUndoing || connectionStatus !== "online"}
+                  title="Undo last action (Ctrl+Z)"
+                  className="hidden rounded-xl border border-white/80 bg-white/75 px-2.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-white disabled:opacity-45 sm:inline-flex"
+                >
+                  {isUndoing ? "Undoing..." : "↩ Undo"}
+                </button>
+              )}
+
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => setIsQuickAddOpen(true)}
+                  className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-fuchsia-600 px-3.5 py-2 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition hover:brightness-105"
+                >
+                  <span>+ Add Task</span>
+                </button>
+              )}
+
+              <NotificationBell onOpenCard={(cid) => setSelectedCardId(cid)} />
+
+              <ConnectionStatusPill
+                status={connectionStatus}
+                queuedCount={queuedCount}
+              />
+
+              {/* User Profile Dropdown */}
+              <div ref={profileMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((prev) => !prev)}
+                  className="flex items-center gap-2 rounded-xl border border-white/85 bg-white/80 py-1 pr-2.5 pl-1.5 text-left shadow-xs transition hover:bg-white"
+                  aria-label="User profile menu"
+                  aria-expanded={profileMenuOpen}
+                >
+                  <span
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[11px] font-bold text-white"
+                    style={{ backgroundColor: avatarBg }}
+                  >
+                    {avatarInitials}
+                  </span>
+                  <span className="hidden text-xs font-semibold text-slate-800 sm:inline">
+                    {displayName}
+                  </span>
+                  <svg
+                    className="h-3 w-3 text-slate-400"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+
+                {profileMenuOpen && (
+                  <div className="absolute right-0 z-50 mt-2 w-56 rounded-2xl border border-slate-200/80 bg-white p-1.5 text-xs text-slate-700 shadow-2xl">
+                    <div className="border-b border-slate-100 px-3 py-2">
+                      <p className="font-bold text-slate-900">{displayName}</p>
+                      <p className="truncate text-[11px] text-slate-400">
+                        {userEmail} · {board.currentUserRole}
+                      </p>
+                    </div>
+                    <div className="py-1">
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setIsAIGeneratorOpen(true);
+                          }}
+                          className="block w-full rounded-lg px-3 py-1.5 text-left font-medium hover:bg-violet-50 hover:text-violet-700"
+                        >
+                          ✨ AI Task Generator
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setIsMeetingOpen(true);
+                        }}
+                        className="block w-full rounded-lg px-3 py-1.5 text-left font-medium hover:bg-violet-50 hover:text-violet-700"
+                      >
+                        📹 Start Video Meeting
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setIsLeaderboardOpen(true);
+                        }}
+                        className="block w-full rounded-lg px-3 py-1.5 text-left font-medium hover:bg-violet-50 hover:text-violet-700"
+                      >
+                        🏆 Team Leaderboard
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setIsMembersOpen(true);
+                        }}
+                        className="block w-full rounded-lg px-3 py-1.5 text-left font-medium hover:bg-violet-50 hover:text-violet-700"
+                      >
+                        👥 Members ({board.members.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setHistoryCardId(null);
+                          setIsActivityOpen((prev) => !prev);
+                        }}
+                        className="block w-full rounded-lg px-3 py-1.5 text-left font-medium hover:bg-violet-50 hover:text-violet-700"
+                      >
+                        📋 Activity Feed
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setIsSettingsOpen(true);
+                        }}
+                        className="block w-full rounded-lg px-3 py-1.5 text-left font-medium hover:bg-violet-50 hover:text-violet-700"
+                      >
+                        ⚙ Settings
+                      </button>
+                    </div>
+                    <div className="border-t border-slate-100 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          onSignOut();
+                        }}
+                        className="block w-full rounded-lg px-3 py-1.5 text-left font-semibold text-rose-600 hover:bg-rose-50"
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </header>
+
+          {/* Mobile Search Input + Task View / Project Filter Strip */}
+          {(activeView === "board" ||
+            activeView === "table" ||
+            activeView === "calendar") && (
+            <>
+              <div className="border-b border-white/50 bg-white/35 px-4 py-2 md:hidden">
+                <input
+                  type="search"
+                  value={filters.query}
+                  onChange={(e) =>
+                    setFilters((prev) => ({ ...prev, query: e.target.value }))
+                  }
+                  placeholder="Search tasks..."
+                  className="h-9 w-full rounded-xl border border-white/80 bg-white/85 px-3 text-xs text-slate-800 placeholder-slate-400 focus:border-violet-400 focus:outline-none"
+                />
+              </div>
+              <BoardFilterBar
+                filters={filters}
+                members={board.members}
+                availableLabels={availableLabels}
+                totalCards={totalCards}
+                visibleCards={visibleCards}
+                hasActiveFilters={hasActiveFilters}
+                workspaces={workspaces}
+                currentBoardId={board.id}
+                taskSubView={currentTaskSubView}
+                onSelectBoard={onSelectBoard}
+                onSelectTaskSubView={(v) => {
+                  if (v === "table") setActiveView("table");
+                  else if (v === "calendar") setActiveView("calendar");
+                  else setActiveView("board");
+                }}
+                onChange={setFilters}
+                onClear={() => setFilters(DEFAULT_FILTERS)}
+              />
+            </>
+          )}
+
+          {/* Compact Real-DB Productivity Bar */}
+          {activeView === "board" && dashSummary && (
+            <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/75 bg-white/60 px-4 py-2 text-[11px] text-slate-700 shadow-xs backdrop-blur-md sm:mx-6">
+              <div className="flex flex-wrap items-center gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveView("calendar")}
+                  className="font-medium hover:text-violet-700 hover:underline"
+                >
+                  📅 Today:{" "}
+                  <strong className="text-slate-900">
+                    {dashSummary.todaysTasks.length}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("calendar")}
+                  className="font-medium hover:text-violet-700 hover:underline"
+                >
+                  ⏳ Upcoming:{" "}
+                  <strong className="text-slate-900">
+                    {dashSummary.upcomingDeadlines.length}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("calendar")}
+                  className={
+                    dashSummary.overdueTasks.length > 0
+                      ? "font-semibold text-rose-600 hover:underline"
+                      : "font-medium hover:text-violet-700 hover:underline"
+                  }
+                >
+                  ⚠ Overdue:{" "}
+                  <strong>{dashSummary.overdueTasks.length}</strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductivityTab("time");
+                    setActiveView("productivity");
+                  }}
+                  className="font-medium hover:text-violet-700 hover:underline"
+                >
+                  ⏱ Focus:{" "}
+                  <strong className="text-slate-900">
+                    {formatDurationHuman(dashSummary.focusStats.todayFocusSeconds)}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductivityTab("pomodoro");
+                    setActiveView("productivity");
+                  }}
+                  className="font-medium hover:text-violet-700 hover:underline"
+                >
+                  🍅 Pomodoros:{" "}
+                  <strong className="text-slate-900">
+                    {dashSummary.pomodoroStats.todayCompletedSessions}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductivityTab("overview");
+                    setActiveView("productivity");
+                  }}
+                  className="font-medium hover:text-violet-700 hover:underline"
+                >
+                  🎯 Goal:{" "}
+                  <strong className="text-violet-700">
+                    {dashSummary.dailyGoal.progress.overallPct}%
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductivityTab("overview");
+                    setActiveView("productivity");
+                  }}
+                  className="font-medium hover:text-violet-700 hover:underline"
+                >
+                  🔔 Reminders:{" "}
+                  <strong className="text-slate-900">
+                    {dashSummary.upcomingReminders.length}
+                  </strong>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductivityTab("pomodoro");
+                    setActiveView("productivity");
+                  }}
+                  className="rounded-lg bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-rose-700 shadow-xs hover:bg-white"
+                >
+                  Pomodoro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductivityTab("time");
+                    setActiveView("productivity");
+                  }}
+                  className="rounded-lg bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-violet-700 shadow-xs hover:bg-white"
+                >
+                  Time Reports
+                </button>
+              </div>
             </div>
           )}
-        </main>
 
-        <ActivitySidebar
-          workspaceId={board.workspaceId}
-          boardId={board.id}
-          members={board.members}
-          selectedCardId={historyCardId}
-          onClearCardFilter={() => setHistoryCardId(null)}
-          isOpen={isActivityOpen}
-          onClose={() => setIsActivityOpen(false)}
-          onSelectCardId={(cid) => setSelectedCardId(cid)}
-        />
+          <ConnectionBanner status={connectionStatus} queuedCount={queuedCount} />
+
+          {conflictNotices.map((notice) => (
+            <div
+              key={notice}
+              role="alert"
+              className="mx-6 mt-3 flex items-center justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-900 shadow-xs"
+            >
+              <span>{notice}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setConflictNotices((prev) =>
+                    prev.filter((item) => item !== notice)
+                  )
+                }
+                className="rounded px-2 py-0.5 text-xs font-semibold text-amber-700 hover:bg-amber-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
+
+          <div className="flex flex-1 overflow-hidden">
+            {activeView === "board" ? (
+              <main className="kanban-scroll flex flex-1 items-start gap-4 overflow-x-auto p-4 sm:p-6">
+                <DragDropContext onDragEnd={onDragEnd}>
+                  {filteredLists.map((list) => (
+                    <ListColumn
+                      key={list.id}
+                      list={list}
+                      boardTitle={board.title}
+                      commentCounts={commentCounts}
+                      currentUserId={userId}
+                      isReadOnly={isReadOnly}
+                      isDragBlocked={isReadOnly || hasActiveFilters}
+                      pendingCardIds={pendingCardIds}
+                      queuedCardIds={queuedCardIds}
+                      onAddCard={handleAddCard}
+                      onSelectCard={(card) => setSelectedCardId(card.id)}
+                      onOpenHistory={(cardId) => {
+                        setHistoryCardId(cardId);
+                        setIsActivityOpen(true);
+                      }}
+                      onReactionsChanged={updateCardReactions}
+                      onToggleComplete={(card) =>
+                        dispatchCardUpdate(card, {
+                          isCompleted: !card.isCompleted,
+                        })
+                      }
+                      onDeleteCard={(cardId) => void handleDeleteCard(cardId)}
+                    />
+                  ))}
+                </DragDropContext>
+
+                {!isReadOnly && (
+                  <div className="w-72 shrink-0">
+                    {addingList ? (
+                      <form
+                        onSubmit={(e) => void handleAddList(e)}
+                        className="rounded-3xl border border-white/80 bg-white/80 p-3 shadow-sm backdrop-blur-md"
+                      >
+                        <input
+                          type="text"
+                          value={newListTitle}
+                          onChange={(e) => setNewListTitle(e.target.value)}
+                          placeholder="Enter column title..."
+                          autoFocus
+                          className="w-full rounded-xl border border-violet-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder-slate-400 focus:border-violet-500 focus:outline-none"
+                        />
+                        <div className="mt-2 flex items-center gap-1.5">
+                          <button
+                            type="submit"
+                            disabled={!newListTitle.trim()}
+                            className="rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 px-3 py-1.5 text-xs font-semibold text-white hover:brightness-105 disabled:opacity-50"
+                          >
+                            Add column
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddingList(false);
+                              setNewListTitle("");
+                            }}
+                            className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-white/70"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setAddingList(true)}
+                        className="w-full rounded-3xl border border-dashed border-white/85 bg-white/40 px-4 py-3.5 text-left text-xs font-bold text-slate-700 backdrop-blur-md transition hover:border-violet-300 hover:bg-white/70 hover:text-violet-800"
+                      >
+                        + Add another column
+                      </button>
+                    )}
+                  </div>
+                )}
+              </main>
+            ) : activeView === "table" ? (
+              <div className="kanban-scroll flex flex-1 overflow-y-auto">
+                <TableView
+                  boardTitle={board.title}
+                  lists={filteredLists}
+                  commentCounts={commentCounts}
+                  isReadOnly={isReadOnly}
+                  onSelectCard={(card) => setSelectedCardId(card.id)}
+                  onToggleComplete={(card) =>
+                    dispatchCardUpdate(card, { isCompleted: !card.isCompleted })
+                  }
+                  onDeleteCard={(cardId) => void handleDeleteCard(cardId)}
+                />
+              </div>
+            ) : activeView === "calendar" ? (
+              <div className="kanban-scroll flex flex-1 overflow-y-auto">
+                <CalendarView
+                  board={board}
+                  currentUserId={userId}
+                  isReadOnly={isReadOnly}
+                  onSelectCard={(cid) => setSelectedCardId(cid)}
+                  onCardUpdated={(updated) =>
+                    setBoard((prev) =>
+                      prev ? applyCardToBoard(prev, updated, false) : prev
+                    )
+                  }
+                  onShowToast={showToast}
+                />
+              </div>
+            ) : (
+              <div className="kanban-scroll flex flex-1 overflow-y-auto">
+                <ProductivityHub
+                  board={board}
+                  isReadOnly={isReadOnly}
+                  initialTab={productivityTab}
+                  onSelectCard={(cid) => setSelectedCardId(cid)}
+                  onActiveTimerChange={(entry, offset) => {
+                    setActiveTimer(entry);
+                    setTimerOffsetMs(offset);
+                  }}
+                />
+              </div>
+            )}
+
+            <ActivitySidebar
+              workspaceId={board.workspaceId}
+              boardId={board.id}
+              members={board.members}
+              selectedCardId={historyCardId}
+              onClearCardFilter={() => setHistoryCardId(null)}
+              isOpen={isActivityOpen}
+              onClose={() => setIsActivityOpen(false)}
+              onSelectCardId={(cid) => setSelectedCardId(cid)}
+            />
+          </div>
+        </div>
       </div>
 
       {selectedCard && (
@@ -1061,9 +1694,97 @@ export function Board({
             )
           }
           onReactionsChanged={updateCardReactions}
+          onActiveTimerChange={(entry, offset) => {
+            setActiveTimer(entry);
+            setTimerOffsetMs(offset);
+          }}
+          onCommentsCountChange={(cid, cnt) =>
+            setCommentCounts((prev) =>
+              prev[cid] === cnt ? prev : { ...prev, [cid]: cnt }
+            )
+          }
           onDelete={handleDeleteCard}
         />
       )}
+
+      {isQuickAddOpen && (
+        <QuickAddTaskModal
+          lists={board.lists}
+          members={board.members}
+          onClose={() => setIsQuickAddOpen(false)}
+          onTaskCreated={(card) =>
+            setBoard((prev) =>
+              prev ? applyCardToBoard(prev, card, false) : prev
+            )
+          }
+          onShowToast={showToast}
+        />
+      )}
+
+      {isProjectsOpen && (
+        <ProjectsModal
+          workspaces={workspaces}
+          currentBoardId={board.id}
+          isReadOnly={isReadOnly}
+          onSelectBoard={onSelectBoard}
+          onOpenAIGenerator={() => setIsAIGeneratorOpen(true)}
+          onClose={() => setIsProjectsOpen(false)}
+        />
+      )}
+
+      {isIntegrationsOpen && (
+        <IntegrationsModal
+          isReadOnly={isReadOnly}
+          onClose={() => setIsIntegrationsOpen(false)}
+          onOpenAIGenerator={() => setIsAIGeneratorOpen(true)}
+          onOpenMeetings={() => setIsMeetingOpen(true)}
+          onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+          onOpenActivity={() => {
+            setHistoryCardId(null);
+            setIsActivityOpen(true);
+          }}
+          onOpenPomodoro={() => {
+            setProductivityTab("pomodoro");
+            setActiveView("productivity");
+          }}
+          onOpenTimeReports={() => {
+            setProductivityTab("time");
+            setActiveView("productivity");
+          }}
+        />
+      )}
+
+      {isPriorityLabelsOpen && (
+        <PriorityLabelsModal
+          availableLabels={availableLabels}
+          filters={filters}
+          onApplyLabel={(label) => {
+            setFilters((prev) => ({ ...prev, label }));
+            if (activeView === "productivity") setActiveView("board");
+          }}
+          onApplyDueFilter={(dueFilter) => {
+            setFilters((prev) => ({ ...prev, dueFilter }));
+            if (activeView === "productivity") setActiveView("board");
+          }}
+          onClear={() => setFilters(DEFAULT_FILTERS)}
+          onClose={() => setIsPriorityLabelsOpen(false)}
+        />
+      )}
+
+      {isSettingsOpen && (
+        <SettingsModal
+          userEmail={userEmail}
+          currentRole={board.currentUserRole}
+          onClose={() => setIsSettingsOpen(false)}
+          onOpenMembers={() => setIsMembersOpen(true)}
+          onOpenDailyGoals={() => {
+            setProductivityTab("overview");
+            setActiveView("productivity");
+          }}
+        />
+      )}
+
+      {isSupportOpen && <SupportModal onClose={() => setIsSupportOpen(false)} />}
 
       {isMembersOpen && (
         <WorkspaceMembersModal
@@ -1137,7 +1858,7 @@ export function Board({
       {toast && (
         <div
           role="status"
-          className="fixed right-5 bottom-5 z-50 rounded-lg bg-slate-900/95 px-4 py-2.5 text-xs font-medium text-white shadow-xl"
+          className="fixed right-5 bottom-5 z-50 rounded-2xl border border-white/25 bg-slate-900/95 px-4 py-2.5 text-xs font-medium text-white shadow-xl backdrop-blur-md"
         >
           {toast}
         </div>

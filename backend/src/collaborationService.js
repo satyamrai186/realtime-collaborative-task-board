@@ -5,6 +5,7 @@ import {
   Comment,
   Conversation,
   List,
+  TaskAttachment,
   TaskCompletion,
   TaskReaction,
   UploadedFile,
@@ -15,7 +16,9 @@ import {
   ALLOWED_REACTIONS,
   deriveAvatarColor,
   deriveDisplayName,
+  serializeTaskAttachment,
 } from "./models.js";
+import { deleteAttachmentFromDisk } from "./storage/attachmentStorage.js";
 
 export const ACHIEVEMENT_CATALOG = [
   {
@@ -459,6 +462,36 @@ export async function getReactionsMapForCards(cardIds) {
 export async function getReactionsForSingleCard(cardId) {
   const map = await getReactionsMapForCards([cardId]);
   return map.get(String(cardId)) || [];
+}
+
+export async function getAttachmentsMapForCards(cardIds) {
+  if (!Array.isArray(cardIds) || cardIds.length === 0) return new Map();
+
+  const rows = await TaskAttachment.find({ taskId: { $in: cardIds } })
+    .populate("uploadedBy", "email name avatarColor")
+    .sort({ createdAt: 1 });
+
+  const result = new Map();
+  for (const cid of cardIds) result.set(String(cid), []);
+  for (const row of rows) {
+    const key = String(row.taskId);
+    if (!result.has(key)) result.set(key, []);
+    result.get(key).push(serializeTaskAttachment(row));
+  }
+  return result;
+}
+
+export async function getAttachmentsForSingleCard(cardId) {
+  const map = await getAttachmentsMapForCards([cardId]);
+  return map.get(String(cardId)) || [];
+}
+
+export async function deleteTaskAttachmentsForCard(cardId) {
+  const rows = await TaskAttachment.find({ taskId: cardId }).select("_id storagePath").lean();
+  if (rows.length === 0) return 0;
+  await TaskAttachment.deleteMany({ taskId: cardId });
+  await Promise.all(rows.map((r) => deleteAttachmentFromDisk(r.storagePath)));
+  return rows.length;
 }
 
 export function sanitizeFileName(rawName) {

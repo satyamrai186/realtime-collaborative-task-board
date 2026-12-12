@@ -4,6 +4,7 @@ import {
   Board,
   Card,
   List,
+  TaskReaction,
   User,
   Workspace,
   WorkspaceMember,
@@ -142,4 +143,28 @@ export async function seedDemoData() {
     newState: serializeCard(doneCard),
     isUndone: true,
   });
+
+  await TaskReaction.create([
+    {
+      workspaceId: ws._id,
+      boardId: board._id,
+      cardId: createdCards[0]._id,
+      userId: owner._id,
+      emoji: "🚀",
+    },
+    {
+      workspaceId: ws._id,
+      boardId: board._id,
+      cardId: createdCards[0]._id,
+      userId: member._id,
+      emoji: "👍",
+    },
+    {
+      workspaceId: ws._id,
+      boardId: board._id,
+      cardId: createdCards[2]._id,
+      userId: owner._id,
+      emoji: "🔥",
+    },
+  ]);
 }

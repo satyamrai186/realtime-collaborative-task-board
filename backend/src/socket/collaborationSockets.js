@@ -70,11 +70,10 @@ export function registerCollaborationSocketHandlers({
   socket.on("disconnect", async () => {
     try {
       if (mongoose.connection.readyState !== 1) return;
-      // Remove from active meetings tied to this socket
+      // Remove from active meetings tied specifically to this socket
       const activeParts = await MeetingParticipant.find({
-        userId: uid,
+        socketId: socket.id,
         status: "joined",
-        $or: [{ socketId: socket.id }, { socketId: null }],
       });
 
       for (const part of activeParts) {
@@ -300,10 +299,25 @@ export function registerCollaborationSocketHandlers({
     const isAudioOn = data?.isAudioOn !== false;
     const isVideoOn = data?.isVideoOn !== false;
 
+    // Clean up any crashed/disconnected participant rows for this meeting
+    const existingJoined = await MeetingParticipant.find({
+      meetingId: meeting._id,
+      status: "joined",
+    }).select("_id socketId");
+    for (const row of existingJoined) {
+      if (!row.socketId || !io.sockets.sockets.has(row.socketId)) {
+        await MeetingParticipant.updateOne(
+          { _id: row._id },
+          { $set: { status: "left", leftAt: new Date() } }
+        );
+      }
+    }
+
     await MeetingParticipant.findOneAndUpdate(
-      { meetingId: meeting._id, userId: uid },
+      { meetingId: meeting._id, socketId: socket.id },
       {
         $set: {
+          userId: uid,
           socketId: socket.id,
           status: "joined",
           isAudioOn,
@@ -349,6 +363,7 @@ export function registerCollaborationSocketHandlers({
     return respond({
       ok: true,
       meetingId,
+      selfSocketId: socket.id,
       participants,
       iceServers: getIceServersConfig(),
     });
@@ -363,7 +378,7 @@ export function registerCollaborationSocketHandlers({
 
     socket.leave(`meeting_${meetingId}`);
     await MeetingParticipant.updateOne(
-      { meetingId, userId: uid },
+      { meetingId, socketId: socket.id },
       { $set: { status: "left", leftAt: new Date(), isScreenSharing: false } }
     );
 
@@ -393,7 +408,7 @@ export function registerCollaborationSocketHandlers({
 
     const part = await MeetingParticipant.findOne({
       meetingId,
-      userId: uid,
+      socketId: socket.id,
       status: "joined",
     });
     if (!part) return;
@@ -406,6 +421,7 @@ export function registerCollaborationSocketHandlers({
     io.to(`meeting_${meetingId}`).emit("meeting_media_state_updated", {
       meetingId,
       userId: uid,
+      socketId: socket.id,
       isAudioOn: part.isAudioOn,
       isVideoOn: part.isVideoOn,
       isScreenSharing: part.isScreenSharing,
@@ -414,14 +430,20 @@ export function registerCollaborationSocketHandlers({
 
   async function relayWebRTCSignal(eventName, payloadKey, data) {
     const meetingId = String(data?.meetingId ?? "").trim();
-    const targetUserId = String(data?.targetUserId ?? "").trim();
-    if (!mongoose.isValidObjectId(meetingId) || !mongoose.isValidObjectId(targetUserId)) {
+    const targetSocketId = data?.targetSocketId ? String(data.targetSocketId).trim() : null;
+    const targetUserId = data?.targetUserId ? String(data.targetUserId).trim() : null;
+    if (!mongoose.isValidObjectId(meetingId)) return;
+    if (!targetSocketId && (!targetUserId || !mongoose.isValidObjectId(targetUserId))) {
       return;
     }
 
+    const targetQuery = targetSocketId
+      ? { meetingId, socketId: targetSocketId, status: "joined" }
+      : { meetingId, userId: targetUserId, status: "joined" };
+
     const [senderPart, targetPart, senderUser] = await Promise.all([
-      MeetingParticipant.findOne({ meetingId, userId: uid, status: "joined" }).lean(),
-      MeetingParticipant.findOne({ meetingId, userId: targetUserId, status: "joined" }).lean(),
+      MeetingParticipant.findOne({ meetingId, socketId: socket.id, status: "joined" }).lean(),
+      MeetingParticipant.findOne(targetQuery).lean(),
       User.findById(uid).select("email name avatarColor").lean(),
     ]);
     if (!senderPart || !targetPart) return;
@@ -439,7 +461,7 @@ export function registerCollaborationSocketHandlers({
 
     if (targetPart.socketId && io.sockets.sockets.has(targetPart.socketId)) {
       io.to(targetPart.socketId).emit(eventName, outPayload);
-    } else {
+    } else if (targetUserId) {
       io.to(`user_${targetUserId}`).emit(eventName, outPayload);
     }
   }
@@ -454,6 +476,45 @@ export function registerCollaborationSocketHandlers({
 
   socket.on("meeting_signal_ice", async (data) => {
     await relayWebRTCSignal("meeting_signal_ice", "candidate", data);
+  });
+
+  const MEETING_EMOJIS = new Set([...ALLOWED_REACTIONS, "😮"]);
+  socket.on("meeting_reaction", async (data, ack) => {
+    const respond = typeof ack === "function" ? ack : () => {};
+    const meetingId = String(data?.meetingId ?? "").trim();
+    const emoji = String(data?.emoji ?? "").trim();
+
+    if (!mongoose.isValidObjectId(meetingId) || !MEETING_EMOJIS.has(emoji)) {
+      return respond({ ok: false, error: "Invalid meetingId or emoji." });
+    }
+
+    const part = await MeetingParticipant.findOne({
+      meetingId,
+      socketId: socket.id,
+      status: "joined",
+    }).lean();
+    if (!part) {
+      return respond({ ok: false, error: "You must be joined in this meeting to react." });
+    }
+
+    const rate = checkReactionRateLimit(uid);
+    if (!rate.allowed) {
+      return respond({ ok: false, error: "Slow down on meeting reactions." });
+    }
+
+    const freshUser = await User.findById(uid).select("email name avatarColor").lean();
+    const payload = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      meetingId,
+      userId: uid,
+      socketId: socket.id,
+      senderName: deriveDisplayName(freshUser || socketUser),
+      emoji,
+      createdAt: new Date().toISOString(),
+    };
+
+    io.to(`meeting_${meetingId}`).emit("meeting_reaction_received", payload);
+    return respond({ ok: true, reaction: payload });
   });
 
   // -------------------------------------------------------------------------

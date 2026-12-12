@@ -27,6 +27,7 @@ const ACTION_META: Record<string, { icon: string; label: string; color: string }
   moved_card: { icon: "🔀", label: "Moved Task", color: "bg-blue-100 text-blue-700" },
   reordered_card: { icon: "↕️", label: "Reordered Task", color: "bg-slate-100 text-slate-700" },
   uploaded_attachment: { icon: "📎", label: "Uploaded File", color: "bg-teal-100 text-teal-700" },
+  deleted_attachment: { icon: "🗑️", label: "Deleted File", color: "bg-rose-100 text-rose-700" },
   member_joined: { icon: "👋", label: "Joined Workspace", color: "bg-indigo-100 text-indigo-700" },
   member_left: { icon: "🚪", label: "Left Workspace", color: "bg-rose-100 text-rose-700" },
   undid_action: { icon: "↩️", label: "Undid Action", color: "bg-zinc-100 text-zinc-700" },
@@ -44,6 +45,7 @@ const ACTIVITY_FILTER_TYPES = [
   { value: "commented_card", label: "Added Comment" },
   { value: "moved_card", label: "Moved Across Lists" },
   { value: "uploaded_attachment", label: "Uploaded Attachment" },
+  { value: "deleted_attachment", label: "Deleted Attachment" },
   { value: "member_joined", label: "Member Joined" },
   { value: "member_left", label: "Member Left" },
 ];

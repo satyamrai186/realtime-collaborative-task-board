@@ -295,6 +295,13 @@ describe("Team Collaboration Suite: Chat, WebRTC Meetings, Activity Feed, Leader
     expect(mediaState.isAudioOn).toBe(false);
     expect(mediaState.isScreenSharing).toBe(true);
 
+    // Live meeting emoji reaction broadcasts to joined participants
+    const meetingRxPromise = waitForEvent(ownerSocket, "meeting_reaction_received");
+    memberSocket.emit("meeting_reaction", { meetingId: meeting.id, emoji: "🎉" });
+    const meetingRx = await meetingRxPromise;
+    expect(meetingRx.emoji).toBe("🎉");
+    expect(meetingRx.userId).toBe(seed.memberId);
+
     // Disconnect cleanup notifies remaining peer
     const leftPromise = waitForEvent(ownerSocket, "meeting_participant_left");
     memberSocket.disconnect();
@@ -302,6 +309,32 @@ describe("Team Collaboration Suite: Chat, WebRTC Meetings, Activity Feed, Leader
     expect(leftData.userId).toBe(seed.memberId);
     expect(leftData.participantCount).toBe(1);
 
+    // Same user joining from a second browser tab counts as 2 participants and signals via socketId
+    const ownerTab2Socket = await connectSocket(ctx.baseUrl, seed.ownerToken);
+    const tab2Joined = waitForEvent(ownerSocket, "meeting_participant_joined");
+    const tab2Ack = await new Promise((resolve) => {
+      ownerTab2Socket.emit(
+        "meeting_join",
+        { meetingId: meeting.id, isAudioOn: true, isVideoOn: true },
+        resolve
+      );
+    });
+    expect(tab2Ack.ok).toBe(true);
+    expect(tab2Ack.selfSocketId).toBe(ownerTab2Socket.id);
+    const tab2Evt = await tab2Joined;
+    expect(tab2Evt.participantCount).toBe(2);
+
+    const tab1OfferPromise = waitForEvent(ownerSocket, "meeting_signal_offer");
+    ownerTab2Socket.emit("meeting_signal_offer", {
+      meetingId: meeting.id,
+      targetSocketId: ownerSocket.id,
+      targetUserId: seed.ownerId,
+      offer: { type: "offer", sdp: "v=0 multi-tab-offer" },
+    });
+    const tab1Offer = await tab1OfferPromise;
+    expect(tab1Offer.fromSocketId).toBe(ownerTab2Socket.id);
+
+    ownerTab2Socket.disconnect();
     ownerSocket.disconnect();
   });
 
@@ -572,7 +605,7 @@ describe("Team Collaboration Suite: Chat, WebRTC Meetings, Activity Feed, Leader
       .send({
         fileName: "diagram.png",
         mimeType: "image/png",
-        contentBase64: Buffer.from("fake-png-bytes").toString("base64"),
+        contentBase64: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]).toString("base64"),
       });
 
     await request(ctx.app)
