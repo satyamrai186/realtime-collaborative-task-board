@@ -13,15 +13,21 @@ import {
   Comment,
   EDITABLE_ROLES,
   List,
+  Meeting,
+  MeetingParticipant,
   Notification,
+  TaskReaction,
   User,
   WORKSPACE_ROLES,
   Workspace,
   WorkspaceMember,
+  deriveAvatarColor,
+  deriveDisplayName,
   serializeActivity,
   serializeCard,
   serializeComment,
   serializeNotification,
+  serializeUserProfile,
 } from "./models.js";
 import {
   AIConfigError,
@@ -33,6 +39,19 @@ import {
   validateGeneratePayload,
   validateRegeneratePayload,
 } from "./aiTaskGenerator.js";
+import {
+  ensureWorkspaceGroupConversation,
+  getReactionsForSingleCard,
+  getReactionsMapForCards,
+  isDoneListTitle,
+  recalculateUserPointsAndBadges,
+  syncCardCompletionPoints,
+} from "./collaborationService.js";
+import {
+  getActiveMeetingParticipantsDto,
+  registerCollaborationRoutes,
+} from "./routes/collaborationRoutes.js";
+import { registerCollaborationSocketHandlers } from "./socket/collaborationSockets.js";
 
 const DEFAULT_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
 const MENTION_RE = /@([a-zA-Z0-9._-]+)/g;
@@ -90,19 +109,67 @@ function classifyCardAction(prevState, updates) {
   if (updates.position !== undefined && updates.position !== prevState.position) {
     return "reordered_card";
   }
+  if ("isCompleted" in updates && updates.isCompleted !== prevState.isCompleted) {
+    return updates.isCompleted ? "completed_card" : "reopened_card";
+  }
+  if ("assigneeId" in updates && String(updates.assigneeId ?? "") !== String(prevState.assigneeId ?? "")) {
+    return "assigned_card";
+  }
+  if ("priority" in updates && (updates.priority ?? null) !== (prevState.priority ?? null)) {
+    return "changed_priority";
+  }
   if ("description" in updates) {
     return "edited_description";
   }
   return "edited_card";
 }
 
-export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } = {}) {
+function buildCardActionDetails(actionType, prevState, newState) {
+  const title = newState?.title || prevState?.title || "Task";
+  switch (actionType) {
+    case "moved_card":
+      return `Moved "${title}" to another list`;
+    case "reordered_card":
+      return `Reordered "${title}"`;
+    case "completed_card":
+      return `Completed task "${title}"`;
+    case "reopened_card":
+      return `Reopened task "${title}"`;
+    case "assigned_card":
+      return newState?.assigneeEmail
+        ? `Assigned "${title}" to ${newState.assigneeEmail}`
+        : `Unassigned "${title}"`;
+    case "changed_priority":
+      return `Changed priority on "${title}" to ${newState?.priority || "None"}`;
+    case "edited_description":
+      return `Updated description on "${title}"`;
+    default:
+      return `Updated "${title}"`;
+  }
+}
+
+export function createApp({
+  aiRateLimitMax = 10,
+  aiRateLimitWindowMs = 60_000,
+  chatRateLimitMax = 30,
+  chatRateLimitWindowMs = 30_000,
+  reactionRateLimitMax = 30,
+  reactionRateLimitWindowMs = 30_000,
+} = {}) {
   const allowedOrigins = getAllowedOrigins();
   const app = express();
   const httpServer = http.createServer(app);
   const checkAIRateLimit = createRateLimiter({
     maxRequests: aiRateLimitMax,
     windowMs: aiRateLimitWindowMs,
+  });
+  const checkChatRateLimit = createRateLimiter({
+    maxRequests: chatRateLimitMax,
+    windowMs: chatRateLimitWindowMs,
+  });
+  const checkReactionRateLimit = createRateLimiter({
+    maxRequests: reactionRateLimitMax,
+    windowMs: reactionRateLimitWindowMs,
   });
 
   const io = new SocketIOServer(httpServer, {
@@ -116,7 +183,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
   const activeUserSockets = new Map();
 
   app.use(cors({ origin: allowedOrigins }));
-  app.use(express.json());
+  app.use(express.json({ limit: "8mb" }));
 
   async function createAndEmitNotification(userId, cardId, type, message) {
     const notif = await Notification.create({
@@ -152,6 +219,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
   app.post("/api/auth/signup", async (req, res) => {
     const email = String(req.body?.email ?? "").trim().toLowerCase();
     const password = String(req.body?.password ?? "");
+    const rawName = String(req.body?.name ?? "").trim();
 
     if (!email || !email.includes("@") || password.length < 6) {
       return res
@@ -165,10 +233,15 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const user = await User.create({ email, passwordHash });
+    const user = await User.create({
+      email,
+      passwordHash,
+      name: rawName || deriveDisplayName(email),
+      avatarColor: deriveAvatarColor(email),
+    });
     return res.status(201).json({
       token: createAccessToken(user),
-      user: { id: String(user._id), email: user.email },
+      user: serializeUserProfile(user),
     });
   });
 
@@ -183,7 +256,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
 
     return res.json({
       token: createAccessToken(user),
-      user: { id: String(user._id), email: user.email },
+      user: serializeUserProfile(user),
     });
   });
 
@@ -207,7 +280,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
     );
 
     res.json({
-      user: { id: String(req.user._id), email: req.user.email },
+      user: serializeUserProfile(req.user),
       workspaces: workspacesPayload,
     });
   });
@@ -225,6 +298,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       workspaceId: ws._id,
       role: "Owner",
     });
+    await ensureWorkspaceGroupConversation(ws._id, req.user._id);
 
     const board = await Board.create({
       title: `${name} Board`,
@@ -276,8 +350,18 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
           position: 1024,
           version: 1,
           labels: ["Backend"],
+          isCompleted: true,
+          completedAt: new Date(now),
+          completedBy: req.user._id,
         },
       ]);
+      await syncCardCompletionPoints({
+        card: cards[3],
+        workspaceId: ws._id,
+        boardId: board._id,
+        actorUserId: req.user._id,
+        isCompleted: true,
+      });
     } else {
       cards = await Card.create(
         [1, 2, 3, 4, 5].map((i) => ({
@@ -288,6 +372,17 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         }))
       );
     }
+
+    await ActivityLog.create({
+      workspaceId: ws._id,
+      boardId: board._id,
+      cardId: null,
+      userId: req.user._id,
+      actionType: "member_joined",
+      details: `${req.user.email} created workspace "${ws.name}"`,
+      isUndone: true,
+    });
+    io.in(`user_${String(req.user._id)}`).socketsJoin(`workspace_${String(ws._id)}`);
 
     res.status(201).json({
       workspaceId: String(ws._id),
@@ -302,14 +397,20 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       return res.status(403).json({ error: "Forbidden" });
     }
 
-    const rows = await WorkspaceMember.find({ workspaceId }).populate("userId", "email");
+    const rows = await WorkspaceMember.find({ workspaceId }).populate(
+      "userId",
+      "email name avatarColor"
+    );
     res.json({
       members: rows
         .filter((r) => r.userId)
         .map((r) => ({
           userId: String(r.userId._id),
           email: r.userId.email,
+          name: deriveDisplayName(r.userId),
+          avatarColor: r.userId.avatarColor || deriveAvatarColor(r.userId.email),
           role: r.role,
+          isOnline: activeUserSockets.has(String(r.userId._id)),
         })),
     });
   });
@@ -339,6 +440,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       workspaceId,
       userId: targetUser._id,
     });
+    const isNewJoin = !existing;
     if (existing) {
       if (existing.role === "Owner" && actorRole !== "Owner") {
         return res.status(403).json({ error: "Admins cannot modify an Owner" });
@@ -353,9 +455,29 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       });
     }
 
+    io.in(`user_${String(targetUser._id)}`).socketsJoin(`workspace_${workspaceId}`);
+
+    if (isNewJoin) {
+      const firstBoard = await Board.findOne({ workspaceId }).lean();
+      const logEntry = await ActivityLog.create({
+        workspaceId,
+        boardId: firstBoard ? firstBoard._id : null,
+        cardId: null,
+        userId: targetUser._id,
+        actionType: "member_joined",
+        details: `${targetUser.email} joined workspace as ${targetRole}`,
+        metadata: { invitedBy: req.user.email, role: targetRole },
+        isUndone: true,
+      });
+      await logEntry.populate("userId", "email name avatarColor");
+      io.to(`workspace_${workspaceId}`).emit("activity_logged", serializeActivity(logEntry));
+    }
+
     res.status(201).json({
       userId: String(targetUser._id),
       email: targetUser.email,
+      name: deriveDisplayName(targetUser),
+      avatarColor: targetUser.avatarColor || deriveAvatarColor(targetUser.email),
       role: targetRole,
     });
   });
@@ -378,7 +500,41 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         return res.status(403).json({ error: "Admins cannot remove an Owner" });
       }
 
+      const targetUser = await User.findById(targetUserId).select("email").lean();
       await WorkspaceMember.deleteOne({ workspaceId, userId: targetUserId });
+
+      // Remove from active meetings in this workspace
+      const wsMeetings = await Meeting.find({ workspaceId, status: "active" }).select("_id").lean();
+      for (const m of wsMeetings) {
+        const resUpdate = await MeetingParticipant.updateOne(
+          { meetingId: m._id, userId: targetUserId, status: "joined" },
+          { $set: { status: "left", leftAt: new Date() } }
+        );
+        if (resUpdate.modifiedCount > 0) {
+          const parts = await getActiveMeetingParticipantsDto(m._id);
+          io.to(`meeting_${String(m._id)}`).emit("meeting_participant_left", {
+            meetingId: String(m._id),
+            userId: targetUserId,
+            participants: parts,
+            participantCount: parts.length,
+          });
+        }
+      }
+
+      const firstBoard = await Board.findOne({ workspaceId }).lean();
+      const logEntry = await ActivityLog.create({
+        workspaceId,
+        boardId: firstBoard ? firstBoard._id : null,
+        cardId: null,
+        userId: req.user._id,
+        actionType: "member_left",
+        details: `${targetUser?.email || targetUserId} was removed from the workspace`,
+        metadata: { removedUserId: targetUserId, removedEmail: targetUser?.email ?? null },
+        isUndone: true,
+      });
+      await logEntry.populate("userId", "email name avatarColor");
+      io.to(`workspace_${workspaceId}`).emit("activity_logged", serializeActivity(logEntry));
+      io.in(`user_${String(targetUserId)}`).socketsLeave(`workspace_${workspaceId}`);
 
       // Force-disconnect all active WebSocket connections for the removed user
       const sids = Array.from(activeUserSockets.get(String(targetUserId)) || []);
@@ -417,20 +573,25 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
     }
 
     const [members, lists] = await Promise.all([
-      WorkspaceMember.find({ workspaceId: board.workspaceId }).populate("userId", "email"),
+      WorkspaceMember.find({ workspaceId: board.workspaceId }).populate(
+        "userId",
+        "email name avatarColor"
+      ),
       List.find({ boardId: board._id }).sort({ position: 1, _id: 1 }).lean(),
     ]);
 
     const listIds = lists.map((l) => l._id);
     const cards = await Card.find({ listId: { $in: listIds } })
       .sort({ position: 1, _id: 1 })
-      .populate("assigneeId", "email");
+      .populate("assigneeId", "email name avatarColor");
+
+    const reactionsMap = await getReactionsMapForCards(cards.map((c) => c._id));
 
     const cardsByList = new Map();
     for (const c of cards) {
       const key = String(c.listId);
       if (!cardsByList.has(key)) cardsByList.set(key, []);
-      cardsByList.get(key).push(serializeCard(c));
+      cardsByList.get(key).push(serializeCard(c, reactionsMap.get(String(c._id)) || []));
     }
 
     res.json({
@@ -443,7 +604,10 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         .map((m) => ({
           userId: String(m.userId._id),
           email: m.userId.email,
+          name: deriveDisplayName(m.userId),
+          avatarColor: m.userId.avatarColor || deriveAvatarColor(m.userId.email),
           role: m.role,
+          isOnline: activeUserSockets.has(String(m.userId._id)),
         })),
       lists: lists.map((lst) => ({
         id: String(lst._id),
@@ -517,6 +681,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
     }
 
     const lastCard = await Card.findOne({ listId: taskList._id }).sort({ position: -1 });
+    const completedOnCreate = isDoneListTitle(taskList.title);
     const card = await Card.create({
       title,
       description: req.body?.description ?? null,
@@ -524,18 +689,36 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       position: (lastCard?.position ?? 0) + 1024,
       version: 1,
       labels: Array.isArray(req.body?.labels) ? req.body.labels : [],
+      isCompleted: completedOnCreate,
+      completedAt: completedOnCreate ? new Date() : null,
+      completedBy: completedOnCreate ? req.user._id : null,
     });
 
-    const cardDto = serializeCard(card);
+    if (completedOnCreate) {
+      await syncCardCompletionPoints({
+        card,
+        workspaceId: board.workspaceId,
+        boardId: board._id,
+        actorUserId: req.user._id,
+        isCompleted: true,
+      });
+      io.to(`workspace_${String(board.workspaceId)}`).emit("leaderboard_updated", {
+        workspaceId: String(board.workspaceId),
+      });
+    }
+
+    const cardDto = serializeCard(card, []);
     const logEntry = await ActivityLog.create({
+      workspaceId: board.workspaceId,
       boardId: board._id,
       cardId: card._id,
       userId: req.user._id,
       actionType: "created_card",
+      details: `Created task "${card.title}" in "${taskList.title}"`,
       previousState: null,
       newState: cardDto,
     });
-    await logEntry.populate("userId", "email");
+    await logEntry.populate("userId", "email name avatarColor");
 
     io.emit("board_sync", {
       event: "board_sync",
@@ -543,7 +726,10 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       serverTimestamp: new Date().toISOString(),
       card: cardDto,
     });
-    io.emit("activity_logged", serializeActivity(logEntry));
+    io.to(`workspace_${String(board.workspaceId)}`).emit(
+      "activity_logged",
+      serializeActivity(logEntry)
+    );
 
     res.status(201).json({ card: cardDto });
   });
@@ -554,7 +740,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       return res.status(404).json({ error: "Card not found" });
     }
 
-    const card = await Card.findById(cardId).populate("assigneeId", "email");
+    const card = await Card.findById(cardId).populate("assigneeId", "email name avatarColor");
     if (!card) {
       return res.status(404).json({ error: "Card not found" });
     }
@@ -566,22 +752,42 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       return res.status(403).json({ error: "Forbidden: Viewers cannot delete cards" });
     }
 
-    const snapshot = serializeCard(card);
-    await Card.deleteOne({ _id: card._id });
+    const snapshot = serializeCard(card, await getReactionsForSingleCard(card._id));
+    const syncRes = await syncCardCompletionPoints({
+      card,
+      workspaceId: board.workspaceId,
+      boardId: board._id,
+      actorUserId: req.user._id,
+      isCompleted: false,
+    });
+    await Promise.all([
+      Card.deleteOne({ _id: card._id }),
+      TaskReaction.deleteMany({ cardId: card._id }),
+    ]);
 
     const logEntry = await ActivityLog.create({
+      workspaceId: board.workspaceId,
       boardId: board._id,
       cardId: null,
       userId: req.user._id,
       actionType: "deleted_card",
+      details: `Deleted task "${card.title}"`,
       previousState: snapshot,
       newState: null,
       isUndone: true,
     });
-    await logEntry.populate("userId", "email");
+    await logEntry.populate("userId", "email name avatarColor");
 
     io.emit("card_deleted", { boardId: String(board._id), cardId: String(card._id) });
-    io.emit("activity_logged", serializeActivity(logEntry));
+    io.to(`workspace_${String(board.workspaceId)}`).emit(
+      "activity_logged",
+      serializeActivity(logEntry)
+    );
+    if (syncRes.changed) {
+      io.to(`workspace_${String(board.workspaceId)}`).emit("leaderboard_updated", {
+        workspaceId: String(board.workspaceId),
+      });
+    }
 
     res.json({ deletedCardId: String(card._id) });
   });
@@ -603,7 +809,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
 
     const comments = await Comment.find({ cardId: card._id })
       .sort({ createdAt: 1 })
-      .populate("userId", "email");
+      .populate("userId", "email name avatarColor");
 
     res.json({ comments: comments.map(serializeComment) });
   });
@@ -614,7 +820,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       return res.status(404).json({ error: "Card not found" });
     }
 
-    const card = await Card.findById(cardId).populate("assigneeId", "email");
+    const card = await Card.findById(cardId).populate("assigneeId", "email name avatarColor");
     if (!card) return res.status(404).json({ error: "Card not found" });
 
     const taskList = await List.findById(card.listId);
@@ -634,20 +840,25 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       userId: req.user._id,
       body,
     });
-    await comment.populate("userId", "email");
+    await comment.populate("userId", "email name avatarColor");
 
-    const cardSnapshot = serializeCard(card);
+    const cardSnapshot = serializeCard(card, await getReactionsForSingleCard(card._id));
     const logEntry = await ActivityLog.create({
+      workspaceId: board.workspaceId,
       boardId: board._id,
       cardId: card._id,
       userId: req.user._id,
       actionType: "commented_card",
+      details: `Commented on "${card.title}": ${body.slice(0, 80)}`,
       previousState: cardSnapshot,
       newState: cardSnapshot,
       isUndone: true,
     });
-    await logEntry.populate("userId", "email");
-    io.emit("activity_logged", serializeActivity(logEntry));
+    await logEntry.populate("userId", "email name avatarColor");
+    io.to(`workspace_${String(board.workspaceId)}`).emit(
+      "activity_logged",
+      serializeActivity(logEntry)
+    );
 
     const handles = new Set(
       [...body.matchAll(MENTION_RE)].map((m) => m[1].toLowerCase())
@@ -655,12 +866,16 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
     if (handles.size > 0) {
       const members = await WorkspaceMember.find({
         workspaceId: board.workspaceId,
-      }).populate("userId", "email");
+      }).populate("userId", "email notificationPreferences");
 
       for (const m of members) {
         if (!m.userId) continue;
         const prefix = m.userId.email.split("@")[0].toLowerCase();
-        if (handles.has(prefix) && String(m.userId._id) !== String(req.user._id)) {
+        if (
+          handles.has(prefix) &&
+          String(m.userId._id) !== String(req.user._id) &&
+          m.userId.notificationPreferences?.mentions !== false
+        ) {
           await createAndEmitNotification(
             m.userId._id,
             card._id,
@@ -670,6 +885,8 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         }
       }
     }
+
+    void recalculateUserPointsAndBadges(req.user._id, board.workspaceId).catch(() => {});
 
     res.status(201).json({ comment: serializeComment(comment) });
   });
@@ -687,17 +904,56 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       return res.status(403).json({ error: "Forbidden" });
     }
 
-    const query = { boardId: board._id };
+    const conditions = [{ boardId: board._id }];
     if (req.query.cardId && mongoose.isValidObjectId(String(req.query.cardId))) {
-      query.cardId = req.query.cardId;
+      conditions.push({ cardId: new mongoose.Types.ObjectId(String(req.query.cardId)) });
+    }
+    if (req.query.userId && mongoose.isValidObjectId(String(req.query.userId))) {
+      conditions.push({ userId: new mongoose.Types.ObjectId(String(req.query.userId)) });
+    }
+    if (typeof req.query.actionType === "string" && req.query.actionType.trim() && req.query.actionType !== "all") {
+      conditions.push({ actionType: req.query.actionType.trim() });
+    }
+    if (typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date.trim())) {
+      const start = new Date(`${req.query.date.trim()}T00:00:00.000Z`);
+      const end = new Date(`${req.query.date.trim()}T23:59:59.999Z`);
+      conditions.push({ createdAt: { $gte: start, $lte: end } });
+    }
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (q) {
+      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(escaped, "i");
+      conditions.push({
+        $or: [
+          { details: re },
+          { actionType: re },
+          { "newState.title": re },
+          { "previousState.title": re },
+        ],
+      });
     }
 
-    const logs = await ActivityLog.find(query)
-      .sort({ createdAt: -1, _id: -1 })
-      .limit(50)
-      .populate("userId", "email");
+    const mongoQuery = conditions.length === 1 ? conditions[0] : { $and: conditions };
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 25));
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const skip = (page - 1) * limit;
 
-    res.json({ activities: logs.map(serializeActivity) });
+    const [logs, total] = await Promise.all([
+      ActivityLog.find(mongoQuery)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .populate("userId", "email name avatarColor"),
+      ActivityLog.countDocuments(mongoQuery),
+    ]);
+
+    res.json({
+      activities: logs.map(serializeActivity),
+      page,
+      limit,
+      total,
+      hasMore: skip + logs.length < total,
+    });
   });
 
   app.get("/api/notifications", requireAuth, async (req, res) => {
@@ -924,6 +1180,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         )
       ).slice(0, 6);
 
+      const isDoneOnCommit = isDoneListTitle(targetList.title);
       docsToCreate.push({
         title: title.slice(0, 200),
         description: item.description ? String(item.description).trim() : null,
@@ -938,6 +1195,9 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         category,
         requiredSkills,
         dependencies,
+        isCompleted: isDoneOnCommit,
+        completedAt: isDoneOnCommit ? new Date() : null,
+        completedBy: isDoneOnCommit ? req.user._id : null,
       });
     }
 
@@ -946,16 +1206,32 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       _id: { $in: createdDocs.map((d) => d._id) },
     })
       .sort({ _id: 1 })
-      .populate("assigneeId", "email");
+      .populate("assigneeId", "email name avatarColor");
 
-    const serializedCards = populatedCards.map(serializeCard);
+    let leaderboardChanged = false;
+    for (const createdDoc of populatedCards) {
+      if (createdDoc.isCompleted) {
+        const resSync = await syncCardCompletionPoints({
+          card: createdDoc,
+          workspaceId: board.workspaceId,
+          boardId: board._id,
+          actorUserId: req.user._id,
+          isCompleted: true,
+        });
+        if (resSync.changed) leaderboardChanged = true;
+      }
+    }
+
+    const serializedCards = populatedCards.map((c) => serializeCard(c, []));
 
     const logDocs = await ActivityLog.insertMany(
       serializedCards.map((c) => ({
+        workspaceId: board.workspaceId,
         boardId: board._id,
         cardId: c.id,
         userId: req.user._id,
         actionType: "created_card",
+        details: `Created task "${c.title}" via AI Task Generator`,
         previousState: null,
         newState: c,
       }))
@@ -963,7 +1239,7 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
 
     const populatedLogs = await ActivityLog.find({
       _id: { $in: logDocs.map((l) => l._id) },
-    }).populate("userId", "email");
+    }).populate("userId", "email name avatarColor");
 
     for (const cardDto of serializedCards) {
       io.emit("board_sync", {
@@ -974,35 +1250,69 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       });
 
       if (cardDto.assigneeId && cardDto.assigneeId !== String(req.user._id)) {
-        await createAndEmitNotification(
-          cardDto.assigneeId,
-          cardDto.id,
-          "assignment",
-          `${req.user.email} assigned you to '${cardDto.title}'.`
-        );
+        const assigneeDoc = await User.findById(cardDto.assigneeId)
+          .select("notificationPreferences")
+          .lean();
+        if (assigneeDoc?.notificationPreferences?.assignments !== false) {
+          await createAndEmitNotification(
+            cardDto.assigneeId,
+            cardDto.id,
+            "assignment",
+            `${req.user.email} assigned you to '${cardDto.title}'.`
+          );
+        }
       }
       if (cardDto.dueDate) {
         const nowMs = Date.now();
         const dueMs = new Date(cardDto.dueDate).getTime();
         if (dueMs >= nowMs && dueMs <= nowMs + 24 * 60 * 60 * 1000) {
-          await createAndEmitNotification(
-            cardDto.assigneeId || req.user._id,
-            cardDto.id,
-            "due_soon",
-            `Card '${cardDto.title}' is due within 24 hours.`
-          );
+          const targetUid = cardDto.assigneeId || req.user._id;
+          const targetDoc = await User.findById(targetUid)
+            .select("notificationPreferences")
+            .lean();
+          if (targetDoc?.notificationPreferences?.dueSoon !== false) {
+            await createAndEmitNotification(
+              targetUid,
+              cardDto.id,
+              "due_soon",
+              `Card '${cardDto.title}' is due within 24 hours.`
+            );
+          }
         }
       }
     }
 
     for (const logDoc of populatedLogs) {
-      io.emit("activity_logged", serializeActivity(logDoc));
+      io.to(`workspace_${String(board.workspaceId)}`).emit(
+        "activity_logged",
+        serializeActivity(logDoc)
+      );
+    }
+    if (leaderboardChanged) {
+      io.to(`workspace_${String(board.workspaceId)}`).emit("leaderboard_updated", {
+        workspaceId: String(board.workspaceId),
+      });
     }
 
     return res.status(201).json({
       count: serializedCards.length,
       cards: serializedCards,
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Collaboration Features Routes (Chat, Meetings, Activity Feed, Leaderboard, Reactions)
+  // -------------------------------------------------------------------------
+  registerCollaborationRoutes({
+    app,
+    io,
+    activeUserSockets,
+    decodeAccessToken,
+    getWorkspaceRole,
+    createAndEmitNotification,
+    requireAuth,
+    checkChatRateLimit,
+    checkReactionRateLimit,
   });
 
   // -------------------------------------------------------------------------
@@ -1036,6 +1346,17 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       }
     });
 
+    registerCollaborationSocketHandlers({
+      io,
+      socket,
+      socketUser,
+      activeUserSockets,
+      getWorkspaceRole,
+      createAndEmitNotification,
+      checkChatRateLimit,
+      checkReactionRateLimit,
+    });
+
     socket.on("card_update", async (data) => {
       if (!data || typeof data !== "object") {
         socket.emit("card_update_rejected", {
@@ -1063,7 +1384,10 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         return;
       }
 
-      const existingCard = await Card.findById(cardId).populate("assigneeId", "email");
+      const existingCard = await Card.findById(cardId).populate(
+        "assigneeId",
+        "email name avatarColor"
+      );
       if (!existingCard) {
         socket.emit("card_update_rejected", {
           reason: "card_not_found",
@@ -1097,12 +1421,13 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
           role: role ?? null,
           cardId: String(cardId),
           message: "Viewers and non-members cannot modify cards.",
-          latestCard: serializeCard(existingCard),
+          latestCard: serializeCard(existingCard, await getReactionsForSingleCard(existingCard._id)),
         });
         return;
       }
 
       const updates = {};
+      let resolvedTargetList = sourceList;
 
       if ("title" in data) {
         if (typeof data.title !== "string" || !data.title.trim()) {
@@ -1151,11 +1476,12 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
             reason: "cross_board_denied",
             cardId: String(cardId),
             message: "Cannot move card to a different board.",
-            latestCard: serializeCard(existingCard),
+            latestCard: serializeCard(existingCard, await getReactionsForSingleCard(existingCard._id)),
           });
           return;
         }
         updates.listId = targetList._id;
+        resolvedTargetList = targetList;
       }
 
       if ("position" in data) {
@@ -1269,6 +1595,39 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         updates.dependencies = data.dependencies.map((d) => String(d).trim()).filter(Boolean);
       }
 
+      if ("isCompleted" in data) {
+        if (typeof data.isCompleted !== "boolean") {
+          socket.emit("card_update_rejected", {
+            reason: "invalid_payload",
+            cardId: String(cardId),
+            message: "isCompleted must be boolean.",
+          });
+          return;
+        }
+        if (data.isCompleted !== existingCard.isCompleted) {
+          updates.isCompleted = data.isCompleted;
+          updates.completedAt = data.isCompleted ? new Date() : null;
+          updates.completedBy = data.isCompleted ? currentUser._id : null;
+        }
+      } else if (
+        updates.listId &&
+        String(updates.listId) !== String(existingCard.listId)
+      ) {
+        if (isDoneListTitle(resolvedTargetList.title) && !existingCard.isCompleted) {
+          updates.isCompleted = true;
+          updates.completedAt = new Date();
+          updates.completedBy = currentUser._id;
+        } else if (
+          isDoneListTitle(sourceList.title) &&
+          !isDoneListTitle(resolvedTargetList.title) &&
+          existingCard.isCompleted
+        ) {
+          updates.isCompleted = false;
+          updates.completedAt = null;
+          updates.completedBy = null;
+        }
+      }
+
       if (Object.keys(updates).length === 0) {
         socket.emit("card_update_rejected", {
           reason: "no_changes",
@@ -1279,17 +1638,21 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
       }
 
       try {
-        const prevSnapshot = serializeCard(existingCard);
+        const cardReactions = await getReactionsForSingleCard(existingCard._id);
+        const prevSnapshot = serializeCard(existingCard, cardReactions);
 
         // Atomic optimistic-concurrency check in MongoDB
         const updatedCard = await Card.findOneAndUpdate(
           { _id: cardId, version: incomingVersion },
           { $set: updates, $inc: { version: 1 } },
           { new: true }
-        ).populate("assigneeId", "email");
+        ).populate("assigneeId", "email name avatarColor");
 
         if (!updatedCard) {
-          const latest = await Card.findById(cardId).populate("assigneeId", "email");
+          const latest = await Card.findById(cardId).populate(
+            "assigneeId",
+            "email name avatarColor"
+          );
           if (!latest) {
             socket.emit("card_update_rejected", {
               reason: "card_not_found",
@@ -1306,21 +1669,40 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
             expectedVersion: incomingVersion,
             currentVersion: latest.version,
             message: "Card was modified by another collaborator.",
-            latestCard: serializeCard(latest),
+            latestCard: serializeCard(latest, await getReactionsForSingleCard(latest._id)),
           });
           return;
         }
 
-        const newSnapshot = serializeCard(updatedCard);
+        const completionChanged =
+          "isCompleted" in updates && updates.isCompleted !== prevSnapshot.isCompleted;
+        let leaderboardChanged = false;
+        if (completionChanged) {
+          const syncRes = await syncCardCompletionPoints({
+            card: updatedCard,
+            workspaceId: sourceBoard.workspaceId,
+            boardId: sourceBoard._id,
+            actorUserId: currentUser._id,
+            isCompleted: Boolean(updatedCard.isCompleted),
+          });
+          leaderboardChanged = syncRes.changed;
+        }
+
+        const newSnapshot = serializeCard(updatedCard, cardReactions);
+        const primaryActionType = classifyCardAction(prevSnapshot, updates);
+        const primaryDetails = buildCardActionDetails(primaryActionType, prevSnapshot, newSnapshot);
+
         const logEntry = await ActivityLog.create({
+          workspaceId: sourceBoard.workspaceId,
           boardId: sourceBoard._id,
           cardId: updatedCard._id,
           userId: currentUser._id,
-          actionType: classifyCardAction(prevSnapshot, updates),
+          actionType: primaryActionType,
+          details: primaryDetails,
           previousState: prevSnapshot,
           newState: newSnapshot,
         });
-        await logEntry.populate("userId", "email");
+        await logEntry.populate("userId", "email name avatarColor");
 
         io.emit("board_sync", {
           event: "board_sync",
@@ -1328,7 +1710,69 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
           serverTimestamp: new Date().toISOString(),
           card: newSnapshot,
         });
-        io.emit("activity_logged", serializeActivity(logEntry));
+        io.to(`workspace_${String(sourceBoard.workspaceId)}`).emit(
+          "activity_logged",
+          serializeActivity(logEntry)
+        );
+
+        // Record supplemental audit events if multiple distinct transitions happened at once
+        const extraAudits = [];
+        if (
+          completionChanged &&
+          primaryActionType !== "completed_card" &&
+          primaryActionType !== "reopened_card"
+        ) {
+          const compAction = updatedCard.isCompleted ? "completed_card" : "reopened_card";
+          extraAudits.push({
+            actionType: compAction,
+            details: buildCardActionDetails(compAction, prevSnapshot, newSnapshot),
+          });
+        }
+        if (
+          "assigneeId" in updates &&
+          newSnapshot.assigneeId !== prevSnapshot.assigneeId &&
+          primaryActionType !== "assigned_card"
+        ) {
+          extraAudits.push({
+            actionType: "assigned_card",
+            details: buildCardActionDetails("assigned_card", prevSnapshot, newSnapshot),
+          });
+        }
+        if (
+          "priority" in updates &&
+          (updates.priority ?? null) !== (prevSnapshot.priority ?? null) &&
+          primaryActionType !== "changed_priority"
+        ) {
+          extraAudits.push({
+            actionType: "changed_priority",
+            details: buildCardActionDetails("changed_priority", prevSnapshot, newSnapshot),
+          });
+        }
+
+        for (const ex of extraAudits) {
+          const extraLog = await ActivityLog.create({
+            workspaceId: sourceBoard.workspaceId,
+            boardId: sourceBoard._id,
+            cardId: updatedCard._id,
+            userId: currentUser._id,
+            actionType: ex.actionType,
+            details: ex.details,
+            previousState: prevSnapshot,
+            newState: newSnapshot,
+            isUndone: true,
+          });
+          await extraLog.populate("userId", "email name avatarColor");
+          io.to(`workspace_${String(sourceBoard.workspaceId)}`).emit(
+            "activity_logged",
+            serializeActivity(extraLog)
+          );
+        }
+
+        if (leaderboardChanged) {
+          io.to(`workspace_${String(sourceBoard.workspaceId)}`).emit("leaderboard_updated", {
+            workspaceId: String(sourceBoard.workspaceId),
+          });
+        }
 
         if (
           "assigneeId" in updates &&
@@ -1336,12 +1780,17 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
           newSnapshot.assigneeId !== prevSnapshot.assigneeId &&
           newSnapshot.assigneeId !== uid
         ) {
-          await createAndEmitNotification(
-            newSnapshot.assigneeId,
-            updatedCard._id,
-            "assignment",
-            `${currentUser.email} assigned you to '${newSnapshot.title}'.`
-          );
+          const assigneeDoc = await User.findById(newSnapshot.assigneeId)
+            .select("notificationPreferences")
+            .lean();
+          if (assigneeDoc?.notificationPreferences?.assignments !== false) {
+            await createAndEmitNotification(
+              newSnapshot.assigneeId,
+              updatedCard._id,
+              "assignment",
+              `${currentUser.email} assigned you to '${newSnapshot.title}'.`
+            );
+          }
         }
 
         if ("dueDate" in updates && updates.dueDate instanceof Date) {
@@ -1349,12 +1798,17 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
           const dueMs = updates.dueDate.getTime();
           if (dueMs >= nowMs && dueMs <= nowMs + 24 * 60 * 60 * 1000) {
             const targetUid = newSnapshot.assigneeId || uid;
-            await createAndEmitNotification(
-              targetUid,
-              updatedCard._id,
-              "due_soon",
-              `Card '${newSnapshot.title}' is due within 24 hours.`
-            );
+            const targetDoc = await User.findById(targetUid)
+              .select("notificationPreferences")
+              .lean();
+            if (targetDoc?.notificationPreferences?.dueSoon !== false) {
+              await createAndEmitNotification(
+                targetUid,
+                updatedCard._id,
+                "due_soon",
+                `Card '${newSnapshot.title}' is due within 24 hours.`
+              );
+            }
           }
         }
       } catch (err) {
@@ -1402,7 +1856,10 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         return;
       }
 
-      const card = await Card.findById(lastLog.cardId).populate("assigneeId", "email");
+      const card = await Card.findById(lastLog.cardId).populate(
+        "assigneeId",
+        "email name avatarColor"
+      );
       if (!card) {
         socket.emit("undo_rejected", {
           message: "Cannot undo: card no longer exists.",
@@ -1412,19 +1869,21 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
 
       const expectedVersion = lastLog.newState.version;
       const prev = lastLog.previousState;
+      const cardReactions = await getReactionsForSingleCard(card._id);
 
       if (card.version !== expectedVersion) {
         socket.emit("undo_rejected", {
           reason: "version_conflict",
           cardId: String(card._id),
           message: "Cannot undo: item has been modified by someone else.",
-          latestCard: serializeCard(card),
+          latestCard: serializeCard(card, cardReactions),
         });
         return;
       }
 
       try {
-        const currentSnapshot = serializeCard(card);
+        const currentSnapshot = serializeCard(card, cardReactions);
+        const restoredCompleted = Boolean(prev.isCompleted);
         const restoredCard = await Card.findOneAndUpdate(
           { _id: card._id, version: expectedVersion },
           {
@@ -1441,19 +1900,25 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
               category: prev.category ?? null,
               requiredSkills: Array.isArray(prev.requiredSkills) ? prev.requiredSkills : [],
               dependencies: Array.isArray(prev.dependencies) ? prev.dependencies : [],
+              isCompleted: restoredCompleted,
+              completedAt: prev.completedAt ? new Date(prev.completedAt) : null,
+              completedBy: prev.completedBy ?? null,
             },
             $inc: { version: 1 },
           },
           { new: true }
-        ).populate("assigneeId", "email");
+        ).populate("assigneeId", "email name avatarColor");
 
         if (!restoredCard) {
-          const latest = await Card.findById(card._id).populate("assigneeId", "email");
+          const latest = await Card.findById(card._id).populate(
+            "assigneeId",
+            "email name avatarColor"
+          );
           socket.emit("undo_rejected", {
             reason: "version_conflict",
             cardId: String(card._id),
             message: "Cannot undo: item has been modified by someone else.",
-            latestCard: latest ? serializeCard(latest) : null,
+            latestCard: latest ? serializeCard(latest, cardReactions) : null,
           });
           return;
         }
@@ -1461,17 +1926,34 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
         lastLog.isUndone = true;
         await lastLog.save();
 
-        const restoredSnapshot = serializeCard(restoredCard);
+        if (restoredCompleted !== currentSnapshot.isCompleted) {
+          const syncRes = await syncCardCompletionPoints({
+            card: restoredCard,
+            workspaceId: board.workspaceId,
+            boardId: board._id,
+            actorUserId: uid,
+            isCompleted: restoredCompleted,
+          });
+          if (syncRes.changed) {
+            io.to(`workspace_${String(board.workspaceId)}`).emit("leaderboard_updated", {
+              workspaceId: String(board.workspaceId),
+            });
+          }
+        }
+
+        const restoredSnapshot = serializeCard(restoredCard, cardReactions);
         const undoAudit = await ActivityLog.create({
+          workspaceId: board.workspaceId,
           boardId: board._id,
           cardId: restoredCard._id,
           userId: uid,
           actionType: "undid_action",
+          details: `Undid last change on "${restoredSnapshot.title}"`,
           previousState: currentSnapshot,
           newState: restoredSnapshot,
           isUndone: true,
         });
-        await undoAudit.populate("userId", "email");
+        await undoAudit.populate("userId", "email name avatarColor");
 
         io.emit("board_sync", {
           event: "board_sync",
@@ -1479,7 +1961,10 @@ export function createApp({ aiRateLimitMax = 10, aiRateLimitWindowMs = 60_000 } 
           serverTimestamp: new Date().toISOString(),
           card: restoredSnapshot,
         });
-        io.emit("activity_logged", serializeActivity(undoAudit));
+        io.to(`workspace_${String(board.workspaceId)}`).emit(
+          "activity_logged",
+          serializeActivity(undoAudit)
+        );
         socket.emit("undo_succeeded", {
           cardId: String(restoredCard._id),
           card: restoredSnapshot,

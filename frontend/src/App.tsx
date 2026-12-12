@@ -14,6 +14,19 @@ export default function App() {
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [loadingSession, setLoadingSession] = useState(Boolean(token));
+  const [pendingMeetingCode, setPendingMeetingCode] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("meeting");
+  });
+
+  const consumeMeetingInvite = useCallback(() => {
+    setPendingMeetingCode(null);
+    if (window.location.search.includes("meeting=")) {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("meeting");
+      window.history.replaceState({}, "", nextUrl.toString());
+    }
+  }, []);
 
   const fetchSession = useCallback(async (jwtToken: string) => {
     setLoadingSession(true);
@@ -134,8 +147,12 @@ export default function App() {
   return (
     <Board
       boardId={activeBoardId}
+      userId={user.id}
       userEmail={user.email}
+      userName={user.name}
       workspaces={workspaces}
+      initialMeetingInviteCode={pendingMeetingCode}
+      onConsumeMeetingInvite={consumeMeetingInvite}
       onSelectBoard={(id) => setActiveBoardId(id)}
       onAccessRevoked={(reason) => handleSignOut(reason)}
       onSignOut={() => handleSignOut()}

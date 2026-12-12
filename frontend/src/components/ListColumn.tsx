@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Draggable, Droppable } from "@hello-pangea/dnd";
-import type { Card, List } from "../types/board";
+import { ReactionBar } from "./ReactionBar";
+import type { Card, List, TaskReactionGroup } from "../types/board";
 
 interface ListColumnProps {
   list: List;
+  currentUserId: string;
   isReadOnly: boolean;
   isDragBlocked: boolean;
   pendingCardIds: Set<string>;
@@ -11,6 +13,7 @@ interface ListColumnProps {
   onAddCard: (listId: string, title: string) => Promise<void>;
   onSelectCard: (card: Card) => void;
   onOpenHistory: (cardId: string) => void;
+  onReactionsChanged: (cardId: string, reactions: TaskReactionGroup[]) => void;
 }
 
 const STRIP_COLORS: Record<string, string> = {
@@ -54,6 +57,7 @@ function formatDueBadge(iso: string): { text: string; className: string } {
 
 export function ListColumn({
   list,
+  currentUserId,
   isReadOnly,
   isDragBlocked,
   pendingCardIds,
@@ -61,6 +65,7 @@ export function ListColumn({
   onAddCard,
   onSelectCard,
   onOpenHistory,
+  onReactionsChanged,
 }: ListColumnProps) {
   const [adding, setAdding] = useState(false);
   const [newTitle, setNewTitle] = useState("");
@@ -229,8 +234,13 @@ export function ListColumn({
                         {card.title}
                       </button>
 
-                      {(card.priority || card.estimatedTime) && (
+                      {(card.isCompleted || card.priority || card.estimatedTime) && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {card.isCompleted && (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              ✓ Completed
+                            </span>
+                          )}
                           {card.priority && (
                             <span
                               className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
@@ -295,8 +305,17 @@ export function ListColumn({
                             </svg>
                           </button>
 
-                          {/* Attachment placeholder icon */}
-                          <span title="Attachments" className="inline-flex items-center text-slate-500">
+                          {/* Attachment count indicator */}
+                          <button
+                            type="button"
+                            onClick={() => onSelectCard(card)}
+                            title={
+                              (card.attachments?.length ?? 0) > 0
+                                ? `${card.attachments?.length} attachment(s)`
+                                : "Attachments"
+                            }
+                            className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-700"
+                          >
                             <svg
                               className="h-3.5 w-3.5"
                               viewBox="0 0 24 24"
@@ -306,7 +325,10 @@ export function ListColumn({
                             >
                               <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                             </svg>
-                          </span>
+                            {(card.attachments?.length ?? 0) > 0 && (
+                              <span>{card.attachments?.length}</span>
+                            )}
+                          </button>
 
                           {/* Checklist placeholder icon */}
                           <span title="Checklist" className="inline-flex items-center text-slate-500">
@@ -351,6 +373,16 @@ export function ListColumn({
                         >
                           {initials}
                         </span>
+                      </div>
+
+                      {/* Task Reactions Bar */}
+                      <div className="mt-2 border-t border-slate-100 pt-1.5">
+                        <ReactionBar
+                          cardId={card.id}
+                          currentUserId={currentUserId}
+                          reactions={card.reactions ?? []}
+                          onReactionsChanged={onReactionsChanged}
+                        />
                       </div>
 
                       {isQueuedOffline ? (

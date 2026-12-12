@@ -1,8 +1,30 @@
 export type WorkspaceRole = "Owner" | "Admin" | "Member" | "Viewer";
 
+export const REACTION_EMOJIS = [
+  "👍",
+  "❤️",
+  "🔥",
+  "😂",
+  "👏",
+  "🚀",
+  "🎉",
+] as const;
+
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export interface NotificationPreferences {
+  reactions: boolean;
+  mentions: boolean;
+  assignments: boolean;
+  dueSoon: boolean;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
+  name?: string;
+  avatarColor?: string;
+  notificationPreferences?: NotificationPreferences;
 }
 
 export interface WorkspaceSummary {
@@ -15,7 +37,10 @@ export interface WorkspaceSummary {
 export interface WorkspaceMemberInfo {
   userId: string;
   email: string;
+  name?: string;
+  avatarColor?: string;
   role: WorkspaceRole;
+  isOnline?: boolean;
 }
 
 export type TaskPriority = "High" | "Medium" | "Low";
@@ -29,6 +54,29 @@ export type ProjectType =
   | "Business"
   | "Other";
 
+export interface ReactionUser {
+  userId: string;
+  email: string;
+  name: string;
+  avatarColor: string;
+}
+
+export interface TaskReactionGroup {
+  emoji: ReactionEmoji;
+  count: number;
+  users: ReactionUser[];
+}
+
+export interface CardAttachment {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  uploadedBy: string;
+  uploadedByEmail?: string | null;
+  uploadedAt: string;
+}
+
 export interface Card {
   id: string;
   title: string;
@@ -38,6 +86,7 @@ export interface Card {
   version: number;
   assigneeId: string | null;
   assigneeEmail: string | null;
+  assigneeName?: string | null;
   labels: string[];
   dueDate: string | null;
   priority?: TaskPriority | null;
@@ -45,6 +94,11 @@ export interface Card {
   category?: string | null;
   requiredSkills?: string[];
   dependencies?: string[];
+  isCompleted?: boolean;
+  completedAt?: string | null;
+  completedBy?: string | null;
+  attachments?: CardAttachment[];
+  reactions?: TaskReactionGroup[];
 }
 
 export interface AITaskDraft {
@@ -94,6 +148,8 @@ export interface CardComment {
   cardId: string;
   userId: string;
   userEmail: string;
+  userName?: string;
+  userAvatarColor?: string;
   body: string;
   createdAt: string;
 }
@@ -130,11 +186,16 @@ export interface UnauthorizedActionEvent {
 
 export interface ActivityLogEntry {
   id: string;
-  boardId: string;
+  workspaceId?: string | null;
+  boardId: string | null;
   cardId: string | null;
   userId: string;
   userEmail: string;
+  userName?: string;
+  userAvatarColor?: string;
   actionType: string;
+  details?: string | null;
+  metadata?: Record<string, unknown> | null;
   previousState: Partial<Card> | null;
   newState: Partial<Card> | null;
   isUndone: boolean;
@@ -158,4 +219,113 @@ export interface BoardFilters {
   assigneeId: string; // "all" | "unassigned" | <userId>
   label: string;
   dueFilter: DueDateFilter;
+}
+
+// Chat Types
+export interface ChatAttachment {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+}
+
+export interface ChatParticipant {
+  userId: string;
+  email: string;
+  name: string;
+  avatarColor: string;
+  isOnline: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  workspaceId: string;
+  senderId: string;
+  senderEmail: string;
+  senderName: string;
+  senderAvatarColor: string;
+  clientMessageId: string | null;
+  body: string;
+  attachments: ChatAttachment[];
+  isEdited: boolean;
+  editedAt: string | null;
+  isDeleted: boolean;
+  deletedAt: string | null;
+  createdAt: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  workspaceId: string;
+  type: "group" | "direct";
+  name: string;
+  participants: ChatParticipant[];
+  unreadCount: number;
+  lastMessageAt: string;
+  lastMessage: ChatMessage | null;
+}
+
+// Meeting Types
+export interface MeetingParticipantInfo {
+  userId: string;
+  email: string;
+  name: string;
+  avatarColor: string;
+  socketId?: string | null;
+  isAudioOn: boolean;
+  isVideoOn: boolean;
+  isScreenSharing: boolean;
+  joinedAt?: string;
+}
+
+export interface WorkspaceMeeting {
+  id: string;
+  workspaceId: string;
+  boardId: string | null;
+  title: string;
+  inviteCode: string;
+  createdBy: string;
+  createdByEmail: string | null;
+  createdByName: string | null;
+  status: "active" | "ended";
+  startedAt: string;
+  endedAt: string | null;
+  participants: MeetingParticipantInfo[];
+  participantCount: number;
+}
+
+export interface IceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+// Leaderboard Types
+export type LeaderboardPeriod = "all" | "weekly" | "monthly";
+
+export interface AchievementBadge {
+  code: string;
+  name: string;
+  description: string;
+  icon: string;
+  criteria: string;
+  unlockedAt?: string;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  email: string;
+  name: string;
+  avatarColor: string;
+  role: WorkspaceRole;
+  rank: number;
+  totalCompleted: number;
+  weeklyCompleted: number;
+  monthlyCompleted: number;
+  onTimeCompleted: number;
+  score: number;
+  weeklyScore: number;
+  monthlyScore: number;
+  achievements: AchievementBadge[];
 }

@@ -5,6 +5,7 @@ import type { AppNotification } from "../types/board";
 export function NotificationBell() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [open, setOpen] = useState(false);
+  const [reactionAlertsEnabled, setReactionAlertsEnabled] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
@@ -21,7 +22,32 @@ export function NotificationBell() {
         if (data?.notifications) setNotifications(data.notifications);
       })
       .catch(() => {});
+
+    fetch(`${API_BASE_URL}/api/auth/notification-preferences`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (typeof data?.preferences?.reactions === "boolean") {
+          setReactionAlertsEnabled(data.preferences.reactions);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const toggleReactionPreference = async () => {
+    const token = localStorage.getItem("auth_token") ?? "";
+    const nextVal = !reactionAlertsEnabled;
+    setReactionAlertsEnabled(nextVal);
+    await fetch(`${API_BASE_URL}/api/auth/notification-preferences`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ reactions: nextVal }),
+    }).catch(() => {});
+  };
 
   useEffect(() => {
     const handleNewNotification = (notif: AppNotification) => {
@@ -165,6 +191,21 @@ export function NotificationBell() {
               ))}
             </ul>
           )}
+
+          <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-600">
+            <span>Notify on task reactions</span>
+            <button
+              type="button"
+              onClick={() => void toggleReactionPreference()}
+              className={`rounded-full px-2.5 py-0.5 font-semibold transition ${
+                reactionAlertsEnabled
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-slate-200 text-slate-600"
+              }`}
+            >
+              {reactionAlertsEnabled ? "On" : "Off"}
+            </button>
+          </div>
         </div>
       )}
     </div>

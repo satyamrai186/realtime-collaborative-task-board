@@ -75,6 +75,7 @@ export async function seedTestBoard() {
     ownerId: String(owner._id),
     memberId: String(member._id),
     viewerId: String(viewer._id),
+    outsiderId: String(outsider._id),
     ownerToken: createAccessToken(owner),
     memberToken: createAccessToken(member),
     viewerToken: createAccessToken(viewer),

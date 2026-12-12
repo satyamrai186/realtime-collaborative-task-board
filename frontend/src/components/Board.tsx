@@ -12,8 +12,11 @@ import { ActivitySidebar } from "./ActivitySidebar";
 import { AITaskGeneratorModal } from "./AITaskGeneratorModal";
 import { BoardFilterBar } from "./BoardFilterBar";
 import { CardModal } from "./CardModal";
+import { ChatDrawer } from "./ChatDrawer";
 import { ConnectionBanner, ConnectionStatusPill } from "./ConnectionBanner";
+import { LeaderboardModal } from "./LeaderboardModal";
 import { ListColumn } from "./ListColumn";
+import { MeetingModal } from "./MeetingModal";
 import { NotificationBell } from "./NotificationBell";
 import { WorkspaceMembersModal } from "./WorkspaceMembersModal";
 import type {
@@ -23,6 +26,7 @@ import type {
   Card,
   CardUpdateRejectedEvent,
   List,
+  TaskReactionGroup,
   UnauthorizedActionEvent,
   WorkspaceSummary,
 } from "../types/board";
@@ -154,8 +158,12 @@ function matchesCardFilters(card: Card, filters: BoardFilters): boolean {
 
 interface BoardProps {
   boardId: string;
+  userId: string;
   userEmail: string;
+  userName?: string;
   workspaces: WorkspaceSummary[];
+  initialMeetingInviteCode?: string | null;
+  onConsumeMeetingInvite?: () => void;
   onSelectBoard: (boardId: string) => void;
   onAccessRevoked: (reason: string) => void;
   onSignOut: () => void;
@@ -163,8 +171,12 @@ interface BoardProps {
 
 export function Board({
   boardId,
+  userId,
   userEmail,
+  userName,
   workspaces,
+  initialMeetingInviteCode,
+  onConsumeMeetingInvite,
   onSelectBoard,
   onAccessRevoked,
   onSignOut,
@@ -179,6 +191,10 @@ export function Board({
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [isMembersOpen, setIsMembersOpen] = useState(false);
   const [isAIGeneratorOpen, setIsAIGeneratorOpen] = useState(false);
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [isMeetingOpen, setIsMeetingOpen] = useState(Boolean(initialMeetingInviteCode));
+  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
   const [addingList, setAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState("");
@@ -249,6 +265,9 @@ export function Board({
               ...(queued.dueDate !== undefined
                 ? { dueDate: queued.dueDate }
                 : {}),
+              ...(queued.isCompleted !== undefined
+                ? { isCompleted: queued.isCompleted }
+                : {}),
             },
             false
           );
@@ -299,6 +318,26 @@ export function Board({
           lists: [...prev.lists, data.list].sort(
             (a, b) => a.position - b.position || a.id.localeCompare(b.id)
           ),
+        };
+      });
+    };
+
+    const handleReactionsUpdated = (data: {
+      boardId: string;
+      cardId: string;
+      reactions: TaskReactionGroup[];
+    }) => {
+      if (data.boardId !== boardId) return;
+      setBoard((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          lists: prev.lists.map((lst) => ({
+            ...lst,
+            cards: lst.cards.map((c) =>
+              c.id === data.cardId ? { ...c, reactions: data.reactions } : c
+            ),
+          })),
         };
       });
     };
@@ -411,6 +450,7 @@ export function Board({
     socket.on("board_sync", handleBoardSync);
     socket.on("card_deleted", handleCardDeleted);
     socket.on("list_created", handleListCreated);
+    socket.on("card_reactions_updated", handleReactionsUpdated);
     socket.on("card_update_rejected", handleCardRejected);
     socket.on("unauthorized_action", handleUnauthorized);
     socket.on("workspace_access_revoked", handleAccessRevoked);
@@ -423,6 +463,7 @@ export function Board({
       socket.off("board_sync", handleBoardSync);
       socket.off("card_deleted", handleCardDeleted);
       socket.off("list_created", handleListCreated);
+      socket.off("card_reactions_updated", handleReactionsUpdated);
       socket.off("card_update_rejected", handleCardRejected);
       socket.off("unauthorized_action", handleUnauthorized);
       socket.off("workspace_access_revoked", handleAccessRevoked);
@@ -484,6 +525,7 @@ export function Board({
         | "category"
         | "requiredSkills"
         | "dependencies"
+        | "isCompleted"
       >
     >
   ) => {
@@ -533,6 +575,9 @@ export function Board({
         : {}),
       ...(patch.dependencies !== undefined
         ? { dependencies: patch.dependencies }
+        : {}),
+      ...(patch.isCompleted !== undefined
+        ? { isCompleted: patch.isCompleted }
         : {}),
     };
 
@@ -707,6 +752,30 @@ export function Board({
     );
   }, [board, selectedCardId]);
 
+  const updateCardReactions = useCallback(
+    (cardId: string, reactions: TaskReactionGroup[]) => {
+      setBoard((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          lists: prev.lists.map((lst) => ({
+            ...lst,
+            cards: lst.cards.map((c) =>
+              c.id === cardId ? { ...c, reactions } : c
+            ),
+          })),
+        };
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (initialMeetingInviteCode) {
+      setIsMeetingOpen(true);
+    }
+  }, [initialMeetingInviteCode]);
+
   if (!board) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 text-sm font-medium text-white">
@@ -785,6 +854,41 @@ export function Board({
               {isUndoing ? "Undoing..." : "Undo"}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setIsChatOpen(true)}
+            className={`relative flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition ${
+              isChatOpen ? "bg-white/25" : "hover:bg-white/20"
+            }`}
+          >
+            <span>💬 Team Chat</span>
+            {unreadChatCount > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                {unreadChatCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsMeetingOpen(true)}
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold text-white transition ${
+              isMeetingOpen ? "bg-emerald-500/40" : "bg-emerald-500/25 hover:bg-emerald-500/40"
+            }`}
+          >
+            <span>📹 Start Meeting</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsLeaderboardOpen(true)}
+            className={`rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition ${
+              isLeaderboardOpen ? "bg-white/25" : "hover:bg-white/20"
+            }`}
+          >
+            🏆 Leaderboard
+          </button>
 
           <button
             type="button"
@@ -867,6 +971,7 @@ export function Board({
               <ListColumn
                 key={list.id}
                 list={list}
+                currentUserId={userId}
                 isReadOnly={isReadOnly}
                 isDragBlocked={isReadOnly || hasActiveFilters}
                 pendingCardIds={pendingCardIds}
@@ -877,6 +982,7 @@ export function Board({
                   setHistoryCardId(cardId);
                   setIsActivityOpen(true);
                 }}
+                onReactionsChanged={updateCardReactions}
               />
             ))}
           </DragDropContext>
@@ -930,21 +1036,31 @@ export function Board({
         </main>
 
         <ActivitySidebar
+          workspaceId={board.workspaceId}
           boardId={board.id}
+          members={board.members}
           selectedCardId={historyCardId}
           onClearCardFilter={() => setHistoryCardId(null)}
           isOpen={isActivityOpen}
           onClose={() => setIsActivityOpen(false)}
+          onSelectCardId={(cid) => setSelectedCardId(cid)}
         />
       </div>
 
       {selectedCard && (
         <CardModal
           card={selectedCard}
+          currentUserId={userId}
           members={board.members}
           isReadOnly={isReadOnly}
           onClose={() => setSelectedCardId(null)}
           onSave={dispatchCardUpdate}
+          onCardSynced={(updated) =>
+            setBoard((prev) =>
+              prev ? applyCardToBoard(prev, updated, false) : prev
+            )
+          }
+          onReactionsChanged={updateCardReactions}
           onDelete={handleDeleteCard}
         />
       )}
@@ -986,6 +1102,35 @@ export function Board({
               } to board!`
             );
           }}
+        />
+      )}
+
+      <ChatDrawer
+        isOpen={isChatOpen}
+        workspaceId={board.workspaceId}
+        currentUserId={userId}
+        onClose={() => setIsChatOpen(false)}
+        onUnreadCountChange={setUnreadChatCount}
+      />
+
+      <MeetingModal
+        isOpen={isMeetingOpen}
+        workspaceId={board.workspaceId}
+        boardId={board.id}
+        currentUserId={userId}
+        currentUserEmail={userEmail}
+        currentUserName={userName}
+        initialInviteCode={initialMeetingInviteCode}
+        onConsumeInitialInvite={onConsumeMeetingInvite}
+        onClose={() => setIsMeetingOpen(false)}
+      />
+
+      {isLeaderboardOpen && (
+        <LeaderboardModal
+          currentWorkspaceId={board.workspaceId}
+          currentUserId={userId}
+          workspaces={workspaces}
+          onClose={() => setIsLeaderboardOpen(false)}
         />
       )}
 

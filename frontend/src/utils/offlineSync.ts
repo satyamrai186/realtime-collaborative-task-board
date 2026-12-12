@@ -24,6 +24,7 @@ export interface OfflineCardUpdateAction {
   category?: string | null;
   requiredSkills?: string[];
   dependencies?: string[];
+  isCompleted?: boolean;
   createdAt: string;
 }
 
@@ -101,6 +102,9 @@ export function enqueueOfflineAction(
       ...(action.dependencies !== undefined
         ? { dependencies: action.dependencies }
         : {}),
+      ...(action.isCompleted !== undefined
+        ? { isCompleted: action.isCompleted }
+        : {}),
       createdAt: new Date().toISOString(),
     };
 
@@ -153,6 +157,9 @@ export function buildCardUpdatePayload(action: NewOfflineAction) {
       : {}),
     ...(action.dependencies !== undefined
       ? { dependencies: action.dependencies }
+      : {}),
+    ...(action.isCompleted !== undefined
+      ? { isCompleted: action.isCompleted }
       : {}),
   };
 }
